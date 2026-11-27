@@ -1,0 +1,9 @@
+{
+  "id": "autosave-version-history",
+  "name": "AutoSave & Version History",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.7",
+  "description": "Word-style AutoSave for your notes. Every change is saved as you type. Browse a timeline of versions, see exactly what was added and deleted, and restore anything with one click.",
+  "author": "909808",
+  "isDesktopOnly": false
+}
