@@ -66,7 +66,7 @@ export class DeletedNotesModal extends Modal {
 		titleEl.setText("Recover deleted notes");
 		contentEl.createEl("p", {
 			cls: "vh-modal-desc",
-			text: "Notes you deleted keep their full version history. Bring one back exactly as it was, or look through its history first.",
+			text: "Deleted notes keep their full history. Bring one back as it was, or look through its history first.",
 		});
 		const search = contentEl.createEl("input", {
 			type: "search",
@@ -98,8 +98,8 @@ export class DeletedNotesModal extends Modal {
 		const shown = this.notes.filter((n) => n.path.toLowerCase().includes(this.query));
 		if (!shown.length) {
 			const empty = this.listEl.createDiv({ cls: "vh-deleted-empty" });
-			setIcon(empty.createDiv({ cls: "vh-empty-icon" }), "party-popper");
-			empty.createDiv({ text: this.notes.length ? "No deleted notes match your search." : "No deleted notes — nothing has been lost." });
+			setIcon(empty.createDiv({ cls: "vh-empty-icon" }), "check");
+			empty.createDiv({ text: this.notes.length ? "Nothing matches your search." : "No deleted notes." });
 			return;
 		}
 		this.listEl.createDiv({ cls: "vh-muted vh-small vh-pad-x", text: plural(shown.length, "deleted note") });

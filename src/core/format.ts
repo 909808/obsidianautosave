@@ -1,4 +1,5 @@
 import type { DeltaOp } from "./delta";
+import type { TypingRecording } from "./typing";
 
 /**
  * On-disk format (one JSON object per line, ".jsonl").
@@ -45,6 +46,8 @@ interface VersionFields {
 	n?: string;
 	/** short explanation ("Restored from Nov 3, 10:42") */
 	m?: string;
+	/** key-by-key typing that led to this version (for replay) */
+	r?: TypingRecording;
 }
 
 export interface FullRecord extends VersionFields {

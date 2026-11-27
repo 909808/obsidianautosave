@@ -14,6 +14,7 @@ import {
 import { FsAdapter, baseName, joinPath, parentPath } from "./fs";
 import { hashText } from "./hash";
 import { countWords } from "./words";
+import type { TypingRecording } from "./typing";
 
 export interface StoreOptions {
 	/** vault-relative folder that holds all history, e.g. ".version-history" */
@@ -42,6 +43,8 @@ export interface VersionMeta {
 	idx: number;
 	/** true if this version sits behind a damaged line and cannot be rebuilt */
 	damaged?: boolean;
+	/** a key-by-key typing record is stored with this version */
+	typing?: boolean;
 }
 
 export interface NoteHistory {
@@ -184,7 +187,7 @@ export class HistoryStore {
 	appendVersion(
 		notePath: string,
 		content: string,
-		meta: { source: VersionSource; name?: string; message?: string; time?: number }
+		meta: { source: VersionSource; name?: string; message?: string; time?: number; typing?: TypingRecording | null }
 	): Promise<VersionMeta> {
 		return this.serial(() => this.appendVersionNow(notePath, content, meta));
 	}
@@ -192,15 +195,16 @@ export class HistoryStore {
 	private async appendVersionNow(
 		notePath: string,
 		content: string,
-		meta: { source: VersionSource; name?: string; message?: string; time?: number }
+		meta: { source: VersionSource; name?: string; message?: string; time?: number; typing?: TypingRecording | null }
 	): Promise<VersionMeta> {
 		const t = meta.time ?? this.now();
 		const day = localDayKey(t);
 		const h = hashText(content);
 		const w = countWords(content);
-		const extra: { s: VersionSource; n?: string; m?: string } = { s: meta.source };
+		const extra: { s: VersionSource; n?: string; m?: string; r?: TypingRecording } = { s: meta.source };
 		if (meta.name) extra.n = meta.name;
 		if (meta.message) extra.m = meta.message;
+		if (meta.typing && meta.typing.e.length) extra.r = meta.typing;
 
 		let seg = this.active.get(notePath);
 		if (seg && (seg.day !== day || seg.size > Math.max(this.maxSegmentSize, seg.lastContent.length * 3))) {
@@ -272,6 +276,7 @@ export class HistoryStore {
 			deviceName: this.opts.deviceName,
 			seg: seg.file,
 			idx,
+			typing: !!extra.r || undefined,
 		};
 	}
 
@@ -380,6 +385,7 @@ export class HistoryStore {
 				seg: seg.file,
 				idx,
 				damaged: broken || undefined,
+				typing: !!r.r || undefined,
 			});
 		});
 		return { versions, labels, damaged };
@@ -473,6 +479,17 @@ export class HistoryStore {
 		this.contentCache.set(v.id, content);
 		this.trimContentCache();
 		return content;
+	}
+
+	/** The typing record saved with a version, if any. */
+	async getTyping(v: VersionMeta): Promise<TypingRecording | null> {
+		if (!v.typing) return null;
+		try {
+			const r = (await this.getSegment(v.seg)).records[v.idx];
+			return isVersionRecord(r) && r.h === v.hash && r.r && Array.isArray(r.r.e) ? r.r : null;
+		} catch {
+			return null;
+		}
 	}
 
 	private trimContentCache(): void {

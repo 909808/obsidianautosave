@@ -1,0 +1,82 @@
+import { EditorView, ViewUpdate } from "@codemirror/view";
+import { editorInfoField } from "obsidian";
+import type VersionHistoryPlugin from "./main";
+import { TextChange, TypingRecorder } from "./core/typing";
+
+interface NoteTyping {
+	rec: TypingRecorder;
+	view: EditorView | null;
+}
+
+/**
+ * Listens to the editor and keeps a key-by-key record per note between saves.
+ * Only edits made in the focused editor start a record, so mirrored panes of
+ * the same note are never counted twice.
+ */
+export class TypingCapture {
+	private notes = new Map<string, NoteTyping>();
+
+	constructor(private plugin: VersionHistoryPlugin) {}
+
+	extension() {
+		return EditorView.updateListener.of((u) => this.onUpdate(u));
+	}
+
+	private onUpdate(u: ViewUpdate): void {
+		if (!u.docChanged) return;
+		const { settings, tracker } = this.plugin;
+		if (!settings.enabled || !settings.recordTyping) return;
+		const file = u.state.field(editorInfoField, false)?.file;
+		if (!file || !tracker.isTracked(file)) return;
+		let st = this.notes.get(file.path);
+		if (!st) {
+			st = { rec: new TypingRecorder(), view: null };
+			this.notes.set(file.path, st);
+		}
+		if (!st.rec.active) {
+			if (!u.view.hasFocus) return;
+			st.view = u.view;
+			st.rec.begin(u.startState.doc.toString(), Date.now());
+		} else if (st.view !== u.view) {
+			if (st.view && st.view.dom.isConnected) return; // a mirror pane of the same note
+			st.view = u.view;
+		}
+		const changes: TextChange[] = [];
+		let offset = 0;
+		u.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+			const insert = inserted.toString();
+			changes.push({ from: fromA + offset, to: toA + offset, insert });
+			offset += insert.length - (toA - fromA);
+		});
+		st.rec.record(changes, Date.now());
+	}
+
+	/** Call at the exact moment the editor text is read for a version. */
+	mark(path: string) {
+		const st = this.notes.get(path);
+		return st && st.rec.active ? st.rec.mark() : null;
+	}
+
+	take(path: string, mark: ReturnType<TypingCapture["mark"]>, content: string) {
+		const st = this.notes.get(path);
+		if (!st || !mark) return null;
+		return st.rec.take(mark, content);
+	}
+
+	reset(path: string): void {
+		this.notes.delete(path);
+	}
+
+	rename(oldPath: string, newPath: string): void {
+		for (const [p, st] of [...this.notes]) {
+			if (p === oldPath || p.startsWith(oldPath + "/")) {
+				this.notes.delete(p);
+				this.notes.set(newPath + p.slice(oldPath.length), st);
+			}
+		}
+	}
+
+	clear(): void {
+		this.notes.clear();
+	}
+}

@@ -24,6 +24,10 @@ export interface VHSettings {
 	defaultMode: ViewMode;
 	/** hide long unchanged stretches in the changes view */
 	collapseUnchanged: boolean;
+	/** keep a key-by-key record of typing so Time Travel can replay it */
+	recordTyping: boolean;
+	/** how Time Travel plays typing back */
+	replay: "loop" | "once" | "off";
 }
 
 export const DEFAULT_SETTINGS: VHSettings = {
@@ -40,6 +44,8 @@ export const DEFAULT_SETTINGS: VHSettings = {
 	showHeaderButton: true,
 	defaultMode: "changes",
 	collapseUnchanged: false,
+	recordTyping: true,
+	replay: "loop",
 };
 
 export function parseExtensions(s: string): string[] {

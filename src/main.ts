@@ -6,6 +6,7 @@ import { HistoryView, VIEW_TYPE_HISTORY } from "./ui/HistoryView";
 import { DeletedNotesModal, TextPromptModal } from "./ui/modals";
 import { VHSettingTab } from "./ui/SettingsTab";
 import { StatusBar } from "./ui/StatusBar";
+import { TypingCapture } from "./typingCapture";
 
 const LS_DEVICE_ID = "autosave-version-history:device-id";
 const LS_DEVICE_NAME = "autosave-version-history:device-name";
@@ -15,6 +16,7 @@ export default class VersionHistoryPlugin extends Plugin {
 	store!: HistoryStore;
 	tracker!: Tracker;
 	statusBar: StatusBar | null = null;
+	typing: TypingCapture | null = null;
 	deviceId = "";
 	deviceName = "";
 	private headerButtons = new Map<View, HTMLElement>();
@@ -28,6 +30,8 @@ export default class VersionHistoryPlugin extends Plugin {
 			deviceName: this.deviceName,
 		});
 		this.tracker = new Tracker(this);
+		this.typing = new TypingCapture(this);
+		this.registerEditorExtension(this.typing.extension());
 
 		this.registerView(VIEW_TYPE_HISTORY, (leaf) => new HistoryView(leaf, this));
 		this.addRibbonIcon("history", "Version history", () => void this.openHistoryForActive());

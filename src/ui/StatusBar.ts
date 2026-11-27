@@ -49,7 +49,7 @@ export class StatusBar {
 		switch (s.state) {
 			case "pending":
 			case "saving":
-				this.icon("refresh-cw");
+				this.icon("loader");
 				this.textEl.setText("Saving…");
 				this.el.setAttr("aria-label", "Saving a new version…");
 				break;
@@ -60,7 +60,7 @@ export class StatusBar {
 				break;
 			default:
 				if (s.lastSaved) {
-					this.icon("check-circle-2");
+					this.icon("check");
 					this.textEl.setText("Saved");
 					this.el.setAttr("aria-label", `All changes saved · last version ${whenLabel(s.lastSaved)}\nClick to open version history`);
 				} else {

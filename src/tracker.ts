@@ -7,6 +7,10 @@ import { parseExtensions, parseFolders } from "./settings";
 
 export type SaveState = "idle" | "pending" | "saving" | "saved" | "error";
 
+interface TypingCaptureLike {
+	mark(path: string): { count: number; length: number; time: number } | null;
+}
+
 interface NoteState {
 	loaded: boolean;
 	/** fingerprint of the newest version in history (from any device) */
@@ -203,6 +207,7 @@ export class Tracker extends Events {
 			} catch (e) {
 				this.reportMoveError(oldPath, e);
 			}
+			this.plugin.typing?.rename(oldPath, file.path);
 			moved.forEach((p) => this.schedule(p));
 			this.trigger("renamed", oldPath, file.path);
 			return;
@@ -220,6 +225,7 @@ export class Tracker extends Events {
 		} catch (e) {
 			this.reportMoveError(oldPath, e);
 		}
+		this.plugin.typing?.rename(oldPath, file.path);
 		this.notes.delete(oldPath);
 		if (st) this.notes.set(file.path, st);
 		if (hadTimer) this.schedule(file.path);
@@ -240,6 +246,7 @@ export class Tracker extends Events {
 			if (st?.timer != null) window.clearTimeout(st.timer);
 			this.notes.delete(p);
 			this.store.closeActive(p);
+			this.plugin.typing?.reset(p);
 		};
 		if (file instanceof TFolder) {
 			for (const p of [...this.notes.keys()]) if (p.startsWith(file.path + "/")) drop(p);
@@ -341,9 +348,18 @@ export class Tracker extends Events {
 		try {
 			const recentEdit = Date.now() - st.lastEditorChange < 20_000;
 			let content: string | null = null;
+			let typingMark: ReturnType<TypingCaptureLike["mark"]> = null;
 			// Prefer the live editor text: it may be newer than what's on disk yet.
-			if (!opts.fromDisk && (recentEdit || opts.source === "manual")) content = this.liveContent(path);
-			if (content === null) content = await this.app.vault.read(file);
+			if (!opts.fromDisk && (recentEdit || opts.source === "manual")) {
+				content = this.liveContent(path);
+				// freeze the typing record at exactly this moment (no await in between)
+				if (content !== null) typingMark = this.plugin.typing?.mark(path) ?? null;
+			}
+			if (content === null) {
+				content = await this.app.vault.read(file);
+				// text didn't come from the editor, so a typing record can't line up with it
+				this.plugin.typing?.reset(path);
+			}
 
 			const hash = hashText(content);
 			await this.ensureLoaded(path, st);
@@ -373,7 +389,8 @@ export class Tracker extends Events {
 			st.knownContent = null;
 
 			const prevLength = st.lastHash !== null ? st.lastLength : null;
-			const v = await this.store.appendVersion(path, content, { source, name: opts.name, message: opts.message });
+			const typing = typingMark ? this.plugin.typing?.take(path, typingMark, content) ?? null : null;
+			const v = await this.store.appendVersion(path, content, { source, name: opts.name, message: opts.message, typing });
 			st.lastHash = hash;
 			st.lastLength = content.length;
 			st.lastWords = v.words;

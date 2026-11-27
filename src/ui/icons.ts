@@ -8,6 +8,9 @@ const ALIASES: Record<string, string[]> = {
 	"pause-circle": ["circle-pause", "pause-circle"],
 	"file-x-2": ["file-x-2", "file-x"],
 	"file-plus-2": ["file-plus-2", "file-plus"],
+	"more-horizontal": ["more-horizontal", "ellipsis"],
+	"gallery-vertical-end": ["gallery-vertical-end", "layers"],
+	loader: ["loader", "loader-2", "refresh-cw"],
 };
 
 export function icon(el: HTMLElement, name: string): void {
