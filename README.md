@@ -12,8 +12,20 @@ Open it from the clock button on a note, the status bar icon, or by right-clicki
 - **Changes** shows what changed: added text shaded, deleted text struck through.
 - **Compare** shows how a version differs from your note now. Click any change to undo just that part.
 - **Read** shows the version formatted.
-- **Restore** makes an old version your note again. Your current text is saved first, so you can undo it.
+- **Restore** makes an old version your note again. Whatever you write next grows from there as a new branch, and the line you left stays in the tree. Your current text is saved first, so you can undo it.
 - **⋯ menu:** name a version, copy its text, hide unchanged text, show named versions only.
+
+## Version tree
+
+The **branch button** in the tab header (or `G`) swaps the history for its tree: dots and lines, oldest at the top.
+
+- **Each dot** is a stretch of writing. Each line hangs off the dot it grew from.
+- **The line you're on** (from the first version to now) runs straight down in your accent color. Lines you left are grey, off to the side.
+- **It opens at the version you're looking at,** ringed.
+- **Click a dot** (or its row) to open its text. Press the button again and the tree is right where you left it.
+- **Getting around:** ↑/↓ move between dots, ←/→ jump between lines, `Enter` opens one. Right-click a dot to restore it.
+
+![Version tree](docs/tree-light.png)
 
 ## Cuts
 
@@ -83,6 +95,7 @@ To protect notes you haven't edited yet, run **Snapshot every note** once from t
 | ← / → | one save back / forward |
 | `[` / `]` | previous / next change |
 | `/` or Ctrl/Cmd + F | search |
+| `G` | the version tree (and back) |
 | Esc | clear the search |
 
 ## For developers

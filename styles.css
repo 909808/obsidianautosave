@@ -746,3 +746,142 @@
 .vh-small {
 	font-size: var(--font-ui-smaller);
 }
+
+/* ───────── the version tree ───────── */
+
+.vh-graph {
+	position: absolute;
+	inset: 0;
+	z-index: 5;
+	display: none;
+	outline: none;
+	background: var(--background-primary);
+}
+.vh-graph.is-open {
+	display: block;
+}
+.vh-view.is-graph > .vh-body {
+	visibility: hidden;
+}
+.vh-graph-scroll {
+	position: absolute;
+	inset: 0;
+	overflow: auto;
+}
+.vh-graph-canvas {
+	position: relative;
+	margin: 0 auto;
+}
+.vh-graph-svg {
+	position: absolute;
+	left: 0;
+	top: 0;
+	pointer-events: none;
+	overflow: visible;
+}
+.vh-graph-edge {
+	fill: none;
+	stroke: rgba(var(--vh-ink-rgb), 0.22);
+	stroke-width: 2px;
+	stroke-linecap: round;
+}
+.vh-graph-edge.is-line {
+	stroke: rgba(var(--vh-accent-rgb), 0.75);
+}
+.vh-graph-dot {
+	fill: rgba(var(--vh-ink-rgb), 0.35);
+	stroke: var(--background-primary);
+	stroke-width: 2px;
+}
+.vh-graph-dot.is-line {
+	fill: rgb(var(--vh-accent-rgb));
+}
+.vh-graph-dot.is-named {
+	fill: var(--background-primary);
+	stroke: rgba(var(--vh-ink-rgb), 0.5);
+	stroke-width: 2px;
+}
+.vh-graph-dot.is-named.is-line {
+	stroke: rgb(var(--vh-accent-rgb));
+}
+.vh-graph-dot.is-now {
+	stroke: rgba(var(--vh-accent-rgb), 0.35);
+	stroke-width: 4px;
+}
+.vh-graph-sel {
+	fill: none;
+	stroke: rgb(var(--vh-accent-rgb));
+	stroke-width: 2px;
+}
+.vh-graph-focus {
+	fill: none;
+	stroke: rgba(var(--vh-ink-rgb), 0.35);
+	stroke-width: 1.5px;
+	stroke-dasharray: 3 3;
+}
+.vh-graph-row {
+	position: absolute;
+	left: 0;
+	right: 0;
+	height: 34px;
+	display: flex;
+	align-items: center;
+	border-radius: 6px;
+	cursor: pointer;
+}
+.vh-graph-row:hover,
+.vh-graph-row.is-focus {
+	background: rgba(var(--vh-ink-rgb), 0.035);
+}
+.vh-graph-row.is-selected {
+	background: rgba(var(--vh-accent-rgb), 0.1);
+}
+.vh-graph-row.is-day {
+	border-top: 1px solid var(--vh-hair);
+	border-top-left-radius: 0;
+	border-top-right-radius: 0;
+}
+.vh-graph-day {
+	position: absolute;
+	left: 12px;
+	width: 86px;
+	font-size: var(--font-ui-smaller);
+	font-weight: 600;
+	color: var(--text-faint);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.vh-graph-label {
+	position: absolute;
+	left: var(--vh-label-x);
+	right: 8px;
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	white-space: nowrap;
+	overflow: hidden;
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+	font-variant-numeric: tabular-nums;
+}
+.vh-graph-row.is-line .vh-graph-label {
+	color: var(--text-normal);
+}
+.vh-graph-name {
+	font-weight: 600;
+	color: var(--text-normal);
+}
+.vh-graph-meta {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-faint);
+}
+.vh-graph-now {
+	padding: 0 6px;
+	border-radius: 999px;
+	font-size: 10.5px;
+	font-weight: 600;
+	line-height: 16px;
+	color: rgb(var(--vh-accent-rgb));
+	border: 1px solid rgba(var(--vh-accent-rgb), 0.45);
+}

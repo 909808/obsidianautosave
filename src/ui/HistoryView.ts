@@ -8,6 +8,8 @@ import { Trace, buildTrace, countCutWords, countCuts, hunkOffsets, mapOffset } f
 import { queryPattern, searchHistory, SearchHit } from "../core/search";
 import { clipHash } from "../core/activity";
 import { renderDiff } from "./diffRender";
+import { HistoryGraph } from "./HistoryGraph";
+import { buildGraph, dotOfVersion, GraphDot } from "../core/graph";
 import { TextPromptModal, undoNotice } from "./modals";
 import { icon as setIcon } from "./icons";
 import { dayLabel, formatCount, plural, timeLabel, whenLabel } from "../time";
@@ -62,6 +64,13 @@ export class HistoryView extends ItemView {
 	private revealCuts = false;
 	private scanToken = 0;
 	private resizeObserver: ResizeObserver | null = null;
+
+	// the version tree (a whole-panel view, toggled from the header)
+	/** versions with restores followed: what grew from what */
+	private tree: TimelineVersion[] = [];
+	private graph: HistoryGraph | null = null;
+	private graphDots: GraphDot[] = [];
+	private graphBtn: HTMLElement | null = null;
 
 	// search
 	private query = "";
@@ -145,6 +154,7 @@ export class HistoryView extends ItemView {
 
 	async onOpen(): Promise<void> {
 		this.buildDom();
+		this.graphBtn = this.addAction("git-fork", "Version tree  (G)", () => this.toggleGraph());
 		const tracker = this.plugin.tracker;
 		this.registerEvent(
 			tracker.on("version", (...a: unknown[]) => {
@@ -222,7 +232,11 @@ export class HistoryView extends ItemView {
 		this.iconButton(this.navEl, "chevron-up", "Previous change  [", () => this.moveChange(-1));
 		this.navLabel = this.navEl.createSpan({ cls: "vh-nav-label" });
 		this.iconButton(this.navEl, "chevron-down", "Next change  ]", () => this.moveChange(1));
-		this.restoreBtn = info.createEl("button", { cls: "mod-cta vh-restore", text: "Restore" });
+		this.restoreBtn = info.createEl("button", {
+			cls: "mod-cta vh-restore",
+			text: "Restore",
+			attr: { "aria-label": "Make this the note again. What you write next branches from here." },
+		});
 		this.restoreBtn.addEventListener("click", () => void this.restoreSelected());
 
 		this.scrollerEl = main.createDiv({ cls: "vh-scroller" });
@@ -278,12 +292,15 @@ export class HistoryView extends ItemView {
 		if (token !== this.loadToken || path !== this.notePath) return;
 		this.history = h;
 		this.versions = buildVersions(h.versions, { linear: true }).versions;
+		this.tree = buildVersions(h.versions).versions;
+		this.graphDots = [];
 		this.days = buildTimeline(this.versions, this.plugin.settings.sessionGapMinutes * 60_000);
 		this.updateTabTitle();
 		if (this.query.trim().length >= 2) await this.runSearch();
 		else this.renderList();
 		this.restoreSelection();
 		void this.countAllCuts();
+		if (this.graph?.isOpen) this.drawGraph();
 	}
 
 	/** The trace of a stretch of versions: its text as it ended, with everything deleted along the way kept in place. */
@@ -381,6 +398,12 @@ export class HistoryView extends ItemView {
 	}
 
 	private findSelection(key: string): Selection | null {
+		const dot = /^g:(\d+)-(\d+)$/.exec(key);
+		if (dot) {
+			const a = Number(dot[1]);
+			const b = Number(dot[2]);
+			return this.versions[b] ? { pos: b, basePos: a - 1, key } : null;
+		}
 		const hit = /^hit:(\d+):/.exec(key);
 		if (hit) {
 			const pos = Number(hit[1]);
@@ -609,7 +632,13 @@ export class HistoryView extends ItemView {
 	private markSelected(scroll = false): void {
 		this.listEl.querySelectorAll(".vh-item.is-selected").forEach((r) => r.removeClass("is-selected"));
 		if (!this.sel) return;
-		const row = this.listEl.querySelector<HTMLElement>(`.vh-item[data-key="${CSS.escape(this.sel.key)}"]`);
+		let row = this.listEl.querySelector<HTMLElement>(`.vh-item[data-key="${CSS.escape(this.sel.key)}"]`);
+		if (!row) {
+			// opened from the tree (or a search): mark the row that holds it
+			const pos = this.sel.pos;
+			const item = this.items().find((i) => (i.kind === "named" ? [i.version] : i.versions).some((v) => v.pos === pos));
+			if (item) row = this.listEl.querySelector<HTMLElement>(`.vh-item[data-key="${CSS.escape(item.key)}"]`);
+		}
 		if (!row) return;
 		row.addClass("is-selected");
 		if (scroll) {
@@ -645,6 +674,94 @@ export class HistoryView extends ItemView {
 		menu.addSeparator();
 		menu.addItem((i) => i.setTitle("Copy text").setIcon("copy").onClick(() => void this.copyVersion(v)));
 		menu.showAtMouseEvent(e);
+	}
+
+	// ─────────────────────────── the version tree ───────────────────────────
+
+	private toggleGraph(): void {
+		if (this.graph?.isOpen) this.closeGraph();
+		else this.openGraph();
+	}
+
+	private dots(): GraphDot[] {
+		if (!this.graphDots.length && this.tree.length) this.graphDots = buildGraph(this.tree, this.plugin.settings.sessionGapMinutes * 60_000);
+		return this.graphDots;
+	}
+
+	/** The dot holding the version you're looking at. */
+	private selectedDot(): number {
+		const dots = this.dots();
+		const i = this.sel ? dotOfVersion(dots, this.sel.pos) : -1;
+		return i >= 0 ? i : dots.length - 1;
+	}
+
+	private drawGraph(): void {
+		this.graph?.render(this.dots(), this.selectedDot());
+	}
+
+	/** Switch to the tree, at the version you're looking at. */
+	private openGraph(): void {
+		if (!this.versions.length) return;
+		if (!this.graph) {
+			this.graph = new HistoryGraph(this.contentEl, {
+				label: (d) => this.dotLabel(d),
+				open: (d) => this.openDot(d),
+				menu: (e, d) => this.versionMenu(e, d.versions[d.versions.length - 1]),
+				close: () => this.closeGraph(),
+			});
+		}
+		this.drawGraph();
+		this.graph.show(this.selectedDot());
+		this.contentEl.addClass("is-graph");
+		if (this.graphBtn) {
+			setIcon(this.graphBtn, "file-text");
+			this.graphBtn.setAttr("aria-label", "Back to the text  (G)");
+			this.graphBtn.addClass("is-active");
+		}
+		if (this.notePath) this.plugin.activity?.emit("tree", { p: this.notePath });
+	}
+
+	private closeGraph(): void {
+		this.graph?.hide();
+		this.contentEl.removeClass("is-graph");
+		if (this.graphBtn) {
+			setIcon(this.graphBtn, "git-fork");
+			this.graphBtn.setAttr("aria-label", "Version tree  (G)");
+			this.graphBtn.removeClass("is-active");
+		}
+		this.contentEl.focus({ preventScroll: true });
+	}
+
+	/** A dot was clicked: back to the text, at that stretch. */
+	private openDot(d: GraphDot): void {
+		const vs = d.versions;
+		const first = vs[0];
+		const last = vs[vs.length - 1];
+		const same = (item: TimelineItem) => {
+			const iv = item.kind === "named" ? [item.version] : item.versions;
+			return iv.length === vs.length && iv[0].pos === first.pos && iv[iv.length - 1].pos === last.pos;
+		};
+		const item = this.items().find(same);
+		this.closeGraph();
+		if (this.hits) {
+			this.searchEl.value = "";
+			this.query = "";
+			void this.runSearch();
+		}
+		this.select(item ? this.itemSelection(item) : { pos: last.pos, basePos: first.pos - 1, key: `g:${first.pos}-${last.pos}` });
+	}
+
+	/** What a dot's row in the tree says. */
+	private dotLabel(d: GraphDot): { day: string; time: string; meta: string; name?: string } {
+		const first = d.versions[0];
+		const last = d.versions[d.versions.length - 1];
+		const a = timeLabel(first.time);
+		const b = timeLabel(last.time);
+		const before = first.parent >= 0 ? this.tree[first.parent] : null;
+		let meta: string;
+		if (first.source === "restore" && first.forkOf) meta = `restored from ${moment0(first.forkOf.time) === moment0(first.time) ? timeLabel(first.forkOf.time) : whenLabel(first.forkOf.time)}`;
+		else meta = this.wordText(before ? last.words - before.words : null, last.words).toLowerCase();
+		return { day: dayLabel(localDay(first.time)), time: a === b ? a : `${a} – ${b}`, meta, name: last.name };
 	}
 
 	// ─────────────────────────── search ───────────────────────────
@@ -788,6 +905,7 @@ export class HistoryView extends ItemView {
 
 	private onKey(e: KeyboardEvent): void {
 		const t = e.target as HTMLElement;
+		if (this.graph?.isOpen) return; // the tree handles its own keys
 		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
 			this.searchEl.focus();
 			this.searchEl.select();
@@ -796,7 +914,10 @@ export class HistoryView extends ItemView {
 		}
 		if (e.metaKey || e.ctrlKey || e.altKey) return;
 		if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t.isContentEditable) return;
-		if (e.key === "/") {
+		if (e.key === "g" || e.key === "G") {
+			this.openGraph();
+			e.preventDefault();
+		} else if (e.key === "/") {
 			this.searchEl.focus();
 			e.preventDefault();
 		} else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
@@ -907,8 +1028,16 @@ export class HistoryView extends ItemView {
 		this.docEl.setText(text);
 	}
 
-	/** The versions a selection covers: a whole session, or one version. */
+	/** The versions a selection covers: a whole session, a stretch on the tree, or one version. */
 	private selVersions(sel: Selection): TimelineVersion[] {
+		const dot = /^g:(\d+)-(\d+)$/.exec(sel.key);
+		if (dot) {
+			// follow the line back from the last version to the first
+			const a = Number(dot[1]);
+			const out: TimelineVersion[] = [];
+			for (let p = Number(dot[2]); p >= a && p >= 0 && this.tree[p]; p = this.tree[p].parent) out.unshift(this.versions[p]);
+			return out.filter(Boolean);
+		}
 		const item = this.items().find((i) => i.key === sel.key);
 		if (item?.kind === "session") return item.versions;
 		return [this.versions[sel.pos]].filter(Boolean);
@@ -1136,6 +1265,13 @@ export class HistoryView extends ItemView {
 		if (existing) this.app.workspace.setActiveLeaf(existing, { focus: true });
 		else await this.app.workspace.getLeaf("tab").openFile(file);
 	}
+}
+
+/** the local day an instant falls on, as dayLabel takes it */
+function localDay(t: number): string {
+	const d = new Date(t);
+	const p = (n: number) => String(n).padStart(2, "0");
+	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
 /** the local day an instant falls on */
