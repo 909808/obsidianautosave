@@ -35,11 +35,13 @@ export class TypingCapture {
 	}
 
 	private onUpdate(u: ViewUpdate): void {
-		if (!u.docChanged) return;
+		if (!u.docChanged && !u.selectionSet) return;
 		const { settings, tracker } = this.plugin;
-		if (!settings.enabled || !settings.recordTyping) return;
+		if (!settings.enabled) return;
 		const file = u.state.field(editorInfoField, false)?.file;
 		if (!file || !tracker.isTracked(file)) return;
+		this.noteMovement(u, file.path);
+		if (!u.docChanged || !settings.recordTyping) return;
 		let st = this.notes.get(file.path);
 		if (!st) {
 			st = { rec: new TypingRecorder(), view: null };
@@ -64,6 +66,20 @@ export class TypingCapture {
 				offset += insert.length - (toA - fromA);
 			});
 			st.rec.record(changes, now, editKind(tr));
+		}
+	}
+
+	/** For the activity log: cursor jumps and selections (without typing), and where typing happens. */
+	private noteMovement(u: ViewUpdate, path: string): void {
+		const activity = this.plugin.activity;
+		if (!activity || !u.view.hasFocus) return;
+		try {
+			const sel = u.state.selection.main;
+			const line = u.state.doc.lineAt(sel.head).number;
+			if (u.docChanged) activity.edited(path, line);
+			else activity.selection(path, sel.anchor, sel.head, line);
+		} catch {
+			/* never let logging get in the way */
 		}
 	}
 

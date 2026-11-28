@@ -39,3 +39,13 @@ export class Notice {
 	cb(el);
 	return texts.join(" | ");
 };
+
+export function debounce<T extends unknown[]>(fn: (...a: T) => unknown, wait: number) {
+	let t: ReturnType<typeof setTimeout> | undefined;
+	const d = (...a: T) => {
+		if (t) clearTimeout(t);
+		t = setTimeout(() => fn(...a), wait);
+		return d;
+	};
+	return d;
+}

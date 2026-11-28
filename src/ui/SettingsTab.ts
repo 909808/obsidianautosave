@@ -53,6 +53,16 @@ export class VHSettingTab extends PluginSettingTab {
 				})
 			);
 
+		new Setting(containerEl)
+			.setName("Record activity")
+			.setDesc("Keep a daily log of how you work in your notes: which note you're in and how you're viewing it, scrolling while reading, stepping away, cursor jumps and selections, where new notes and pasted text came from, and what you look up in history. Nothing outside Obsidian. A few KB a day, in the history folder.")
+			.addToggle((t) =>
+				t.setValue(s.recordActivity).onChange(async (v) => {
+					s.recordActivity = v;
+					await save();
+				})
+			);
+
 		new Setting(containerEl).setName("What's saved").setHeading();
 
 		new Setting(containerEl)

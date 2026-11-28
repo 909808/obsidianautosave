@@ -91,6 +91,7 @@ export class SearchAllModal extends Modal {
 		}
 		if (token !== this.token) return;
 		this.statusEl.setText(found ? "" : "Nothing found");
+		this.plugin.activity?.searched(q, "all", null, found);
 	}
 
 	private renderNote(path: string, versions: TimelineVersion[], hits: SearchHit[], q: string): void {
@@ -102,6 +103,7 @@ export class SearchAllModal extends Modal {
 		if (folder) head.createSpan({ cls: "vh-search-folder", text: folder });
 		if (!(this.app.vault.getAbstractFileByPath(path) instanceof TFile)) head.createSpan({ cls: "vh-hit-tag", text: "note deleted" });
 		const open = (version?: string) => {
+			this.plugin.activity?.emit("hopen", { p: path, ...(version ? { v: version } : {}), q, scope: "all" });
 			this.close();
 			void this.plugin.openHistory(path, { query: q, version });
 		};

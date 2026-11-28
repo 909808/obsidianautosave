@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS, VHSettings } from "./settings";
 import { Tracker } from "./tracker";
 import { HistoryState, HistoryView, VIEW_TYPE_HISTORY } from "./ui/HistoryView";
 import { SearchAllModal } from "./ui/SearchAllModal";
+import { ActivityTracker } from "./activity";
 import { DeletedNotesModal, TextPromptModal } from "./ui/modals";
 import { VHSettingTab } from "./ui/SettingsTab";
 import { StatusBar } from "./ui/StatusBar";
@@ -18,6 +19,8 @@ export default class VersionHistoryPlugin extends Plugin {
 	tracker!: Tracker;
 	statusBar: StatusBar | null = null;
 	typing: TypingCapture | null = null;
+	/** how you work, for a future model (see src/core/activity.ts) */
+	activity: ActivityTracker | null = null;
 	deviceId = "";
 	deviceName = "";
 	private headerButtons = new Map<View, HTMLElement>();
@@ -44,6 +47,7 @@ export default class VersionHistoryPlugin extends Plugin {
 	}
 
 	onunload(): void {
+		void this.activity?.stop();
 		void this.tracker.flushAll();
 		for (const el of this.headerButtons.values()) el.remove();
 		this.headerButtons.clear();
@@ -52,6 +56,8 @@ export default class VersionHistoryPlugin extends Plugin {
 	private onLayoutReady(): void {
 		const { vault, workspace } = this.app;
 		const tracker = this.tracker;
+		this.activity = new ActivityTracker(this);
+		this.activity.register();
 
 		this.registerEvent(vault.on("modify", (f) => tracker.onModify(f)));
 		this.registerEvent(vault.on("rename", (f, old) => void tracker.onRename(f, old)));
@@ -70,6 +76,7 @@ export default class VersionHistoryPlugin extends Plugin {
 			workspace.on("quit", (tasks) => {
 				tasks.add(async () => {
 					await tracker.flushAll();
+					await this.activity?.stop();
 				});
 			})
 		);
@@ -122,6 +129,47 @@ export default class VersionHistoryPlugin extends Plugin {
 				const f = activeTracked();
 				if (!f) return false;
 				if (!checking) void this.openHistory(f.path);
+				return true;
+			},
+		});
+
+		const mark = async (f: TFile, kind: "draft" | "finished") => {
+			try {
+				let name = "Finished";
+				if (kind === "draft") {
+					const h = await this.store.loadHistory(f.path).catch(() => null);
+					const n = (h?.versions ?? []).filter((v) => /^Draft \d+$/.test(v.name ?? "")).length;
+					name = `Draft ${n + 1}`;
+				}
+				const v = await this.tracker.saveNamed(f.path, name);
+				if (!v) return;
+				this.activity?.emit("mark", { p: f.path, kind, v: v.id, name });
+				new Notice(kind === "draft" ? `${name} starts here.` : "Marked as finished.");
+			} catch (e) {
+				new Notice(`Couldn't mark it: ${e instanceof Error ? e.message : e}`);
+			}
+		};
+
+		this.addCommand({
+			id: "mark-new-draft",
+			name: "Mark: a new draft starts here",
+			icon: "flag",
+			checkCallback: (checking) => {
+				const f = activeTracked();
+				if (!f) return false;
+				if (!checking) void mark(f, "draft");
+				return true;
+			},
+		});
+
+		this.addCommand({
+			id: "mark-finished",
+			name: "Mark: finished",
+			icon: "check-circle",
+			checkCallback: (checking) => {
+				const f = activeTracked();
+				if (!f) return false;
+				if (!checking) void mark(f, "finished");
 				return true;
 			},
 		});

@@ -7,12 +7,14 @@ import { Hunk, Piece, diffStats, diffTexts, newText, revertHunk } from "../core/
 import { scanRemovedPassages } from "../core/removed";
 import { anchorOf, injectCuts, PlacedCut, probeOf } from "../core/cuts";
 import { queryPattern, searchHistory, SearchHit } from "../core/search";
+import { clipHash } from "../core/activity";
 import { renderDiff } from "./diffRender";
 import { TextPromptModal, undoNotice } from "./modals";
 import { icon as setIcon } from "./icons";
 import { dayLabel, formatCount, plural, timeLabel, whenLabel } from "../time";
 
-export const VIEW_TYPE_HISTORY = "autosave-version-history";
+import { VIEW_TYPE_HISTORY } from "./viewType";
+export { VIEW_TYPE_HISTORY };
 
 /** What the view can be opened with. */
 export interface HistoryState {
@@ -334,6 +336,7 @@ export class HistoryView extends ItemView {
 	private async putBack(r: { fromPos: number; text: string }): Promise<void> {
 		const path = this.notePath;
 		if (!path || !this.noteFile()) return;
+		this.plugin.activity?.emit("putback", { p: path, v: this.versions[r.fromPos]?.id ?? null, len: r.text.length, h: clipHash(r.text) });
 		try {
 			const cur = await this.plugin.readNote(path);
 			if (cur === null) return;
@@ -426,11 +429,12 @@ export class HistoryView extends ItemView {
 		}
 		if (!next) return;
 		const changed = !prev || prev.key !== next.key || prev.pos !== next.pos || prev.basePos !== next.basePos;
-		this.select(next, { render: changed || this.mode === "current", fresh: changed && !prev });
+		this.select(next, { render: changed || this.mode === "current", fresh: changed && !prev, auto: true });
 	}
 
-	private select(sel: Selection, opts: { render?: boolean; fresh?: boolean } = {}): void {
+	private select(sel: Selection, opts: { render?: boolean; fresh?: boolean; auto?: boolean } = {}): void {
 		this.sel = sel;
+		if (!opts.auto && this.notePath && this.versions[sel.pos]) this.plugin.activity?.viewed(this.notePath, this.versions[sel.pos].id, this.mode);
 		if (!sel.key.startsWith("hit:")) this.typedHit = null;
 		this.followLatest = sel.pos === this.versions.length - 1 && !sel.key.startsWith("hit:");
 		if (!this.hits) {
@@ -712,6 +716,7 @@ export class HistoryView extends ItemView {
 		);
 		if (token !== this.searchToken) return;
 		this.hits = hits;
+		this.plugin.activity?.searched(q, "note", this.notePath, hits.length);
 		this.renderList();
 		this.markSelected();
 		this.highlight();
@@ -738,6 +743,7 @@ export class HistoryView extends ItemView {
 			snip.appendText(h.snippet.after);
 			row.addEventListener("click", () => {
 				this.typedHit = h.typed ? h : null;
+				this.plugin.activity?.emit("hopen", { p: this.notePath, v: v.id, q: this.query.trim(), scope: "note", ...(h.typed ? { typed: true } : {}) });
 				this.select({ pos: h.pos, basePos: h.pos - 1, key });
 			});
 		}
@@ -757,7 +763,7 @@ export class HistoryView extends ItemView {
 			head.createSpan({ text: "Deleted before it was saved" });
 			const copy = head.createEl("button", { cls: "clickable-icon", attr: { "aria-label": "Copy" } });
 			setIcon(copy, "copy");
-			copy.addEventListener("click", () => void this.copy(typed.text ?? ""));
+			copy.addEventListener("click", () => void this.copy(typed.text ?? "", this.versions[typed.pos]));
 			box.createDiv({ cls: "vh-typed-text", text: typed.text.trim() });
 			this.docEl.prepend(box);
 		}
@@ -834,6 +840,8 @@ export class HistoryView extends ItemView {
 	private setMode(mode: ViewMode): void {
 		if (this.mode === mode) return;
 		this.mode = mode;
+		const v = this.sel ? this.versions[this.sel.pos] : null;
+		if (v && this.notePath) this.plugin.activity?.viewed(this.notePath, v.id, mode);
 		void this.renderContent(true, true);
 	}
 
@@ -1078,8 +1086,9 @@ export class HistoryView extends ItemView {
 				);
 			}
 		}
-		if (hunk.del.trim()) menu.addItem((i) => i.setTitle("Copy deleted text").setIcon("copy").onClick(() => void this.copy(hunk.del)));
-		if (hunk.ins.trim()) menu.addItem((i) => i.setTitle("Copy added text").setIcon("copy").onClick(() => void this.copy(hunk.ins)));
+		const shown = this.sel ? this.versions[this.sel.pos] : undefined;
+		if (hunk.del.trim()) menu.addItem((i) => i.setTitle("Copy deleted text").setIcon("copy").onClick(() => void this.copy(hunk.del, shown)));
+		if (hunk.ins.trim()) menu.addItem((i) => i.setTitle("Copy added text").setIcon("copy").onClick(() => void this.copy(hunk.ins, shown)));
 		menu.showAtMouseEvent(evt);
 	}
 
@@ -1091,6 +1100,7 @@ export class HistoryView extends ItemView {
 		const next = revertHunk(this.pieces, index);
 		try {
 			const before = await this.plugin.tracker.applyEdit(path, expected, next, `Undid one change (compared with ${whenLabel(v.time)})`);
+			this.plugin.activity?.emit("revert", { p: path, v: v.id });
 			undoNotice("Change undone.", () => this.plugin.tracker.restoreContent(path, before, "Brought back an undone change"));
 		} catch (e) {
 			new Notice(e instanceof Error ? e.message : String(e));
@@ -1131,6 +1141,7 @@ export class HistoryView extends ItemView {
 				return;
 			}
 			undoNotice(`${label}.`, () => this.plugin.tracker.restoreContent(path, res.before, "Undid a restore", res.beforeRef));
+			this.plugin.activity?.emit("restore", { p: path, v: v.id });
 			this.followLatest = true;
 			this.sel = null;
 			await this.reload();
@@ -1139,14 +1150,16 @@ export class HistoryView extends ItemView {
 		}
 	}
 
-	private async copy(text: string): Promise<void> {
+	/** Copy from history (remembered, so a paste later knows where it came from). */
+	private async copy(text: string, v?: TimelineVersion): Promise<void> {
 		await navigator.clipboard.writeText(text);
+		if (this.notePath) this.plugin.activity?.copied(text, { p: this.notePath, from: "history", v: v?.id });
 		new Notice("Copied.");
 	}
 
 	private async copyVersion(v: TimelineVersion): Promise<void> {
 		try {
-			await this.copy(await this.plugin.store.getContent(v));
+			await this.copy(await this.plugin.store.getContent(v), v);
 		} catch {
 			new Notice("This version is damaged and can't be copied.");
 		}
@@ -1167,6 +1180,7 @@ export class HistoryView extends ItemView {
 		if (!this.notePath) return;
 		try {
 			await this.plugin.tracker.setLabel(this.notePath, v, name);
+			this.plugin.activity?.emit("name", { p: this.notePath, v: v.id, name });
 			await this.reload();
 		} catch (e) {
 			new Notice(`Couldn't save the name: ${e instanceof Error ? e.message : e}`);

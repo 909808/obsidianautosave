@@ -38,10 +38,20 @@ Delete freely. Anything you cut (six words or more) is kept where it was.
 ## What's recorded
 
 - **Every version** of every note, as text.
-- **Every keystroke**, with timing, alongside each version. Pastes, cuts, undos, redos, drag-and-drops and autocompletes are tagged. That's about 1–2 KB per minute of typing, and you can turn it off in settings.
-- **Only text.** Images, PDFs and videos are never copied.
+- **Every keystroke**, with timing, alongside each version. Pastes, cuts, undos, redos, drag-and-drops and autocompletes are tagged.
+- **How you work** (the activity log):
+  - which note you're in and how you're viewing it
+  - how far you've read
+  - when you step away
+  - cursor jumps and selections
+  - where each new note came from, including the line that linked to it
+  - where pasted text was copied from
+  - what you looked up in history and what you took back from it
+- **Draft markers:** **Mark: a new draft starts here** and **Mark: finished** in the command palette name the current version (*Draft 3*, *Finished*), so the record shows where each draft began and where you stopped.
 
-It all lives in a hidden folder in your vault, **`.version-history`**, as plain JSON lines, so OneDrive backs it up and other tools can read it.
+Nothing outside Obsidian is recorded, only notes AutoSave tracks are ever named, and images, PDFs and videos are never copied. Typing adds about 1–2 KB per minute and activity a few KB a day; both can be turned off in settings.
+
+It all lives in a hidden folder in your vault, **`.version-history`**, as plain JSON lines, so OneDrive backs it up and other tools can read it. **[DATA.md](DATA.md)** describes every field, for you or for a model reading it later.
 
 ## Why it can't lose your data
 
