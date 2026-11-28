@@ -17,7 +17,7 @@ Open it from the clock button on any note, the **Saved** indicator in the status
 - **Compare** shows how an old version differs from your note now. **Click any single change to undo just that part.**
 - **Read** shows the version as formatted text.
 - **Restore** never overwrites anything. Your current text is saved first, the old version becomes the current one, and everything after it stays intact as a **branch**. Undoing a restore makes that branch current again.
-- **Removed passages:** anything you wrote and later deleted (a paragraph, or six words or more) shows up under the moment it disappeared. That includes text removed gradually while holding backspace, and text typed and deleted before it was ever saved, recovered from the typing record. Click one to see it on its own and **Put back** into your note, copy it, or restore the version that had it.
+- **Deleted passages:** anything you wrote and later deleted (six words or more) is kept, behind the **Deleted passages** button above the list. That includes text removed gradually while holding backspace, and text typed and deleted before it was ever saved, recovered from the typing record. Open one to **Put back**, copy it, or restore the version that had it.
 
 ![A removed passage](docs/removed-passage.png)
 - **The ⋯ menu** lets you:
@@ -31,16 +31,21 @@ Open it from the clock button on any note, the **Saved** indicator in the status
 
 Press **Time Travel** (or `T`). Every moment in the note's life is a card lying on one plane, along a diagonal line. The line is green in light mode and purple in dark mode. Branches run on parallel lines and bend off where they began, and a quiet strip crosses the lines at **now**.
 
-- **Flat** is for *using* a moment. You're head-on above the card: it's full size and readable, and its typing replays live, key by key, in real time. The rest of the line runs off to the corners, half-faded.
-- **3D** is for seeing *where you are*. The camera steps back and tilts over the same plane, so you see the line, its branches and removed passages around you.
-- **Moving between moments passes through 3D.**
-  - The camera lifts off the plane, travels along the line and comes back down head-on on the next card.
-  - A longer jump (several moments back, or onto a branch) lifts higher and sweeps further.
-  - Switching between Flat and 3D (`V`) is the same camera moving, not a different screen.
-- **Ways to move:** drag the plane (it keeps your momentum), scroll, use the arrow keys, click a card, or click or drag along the **Timeline** on the right.
-- **Playback:** the gear on the card opens speeds (1× to 8×) and *Skip long pauses*. `Space` pauses, and **Restore** brings that moment back.
+**You always read top-down (2D).** You're head-on above one card: full size, sharp, with its typing replaying live, key by key, in real time. The rest of the line runs off to the corners, half-faded.
 
-The regular history view never animates. Replay only happens in Time Travel.
+**Scroll to move through time.** Scrolling slides you along the line and locks onto the nearest moment when you stop. Over a long card, scrolling reads its text first, then carries on to the next moment.
+
+**How you travel** between moments when you click one, use the arrow keys or click the timeline is up to you (top bar):
+
+- **1D:** you hold on to the frame you're reading in and drive straight through the moments in between. Each one comes out of the distance, turning slightly, and passes through the frame until your destination settles into it.
+- **2D:** stays top-down and slides across the plane.
+- **3D:** rises at an angle over the plane while you travel, so you see where everything is, then comes back down top-down. It's a way of travelling, not a place to stay.
+
+**Deleted** (top bar, or `D`) tilts the plane and takes you down to the layer beneath it, holding everything you wrote and later deleted. Read any passage, **Put back** to return it to your note, copy it, or drag it straight into a note. `Esc` or the same button brings you back up.
+
+The gear on a card opens playback speeds (1× to 8×) and *Skip long pauses*. The regular history view never animates.
+
+![Deleted passages](docs/deletions.png)
 
 ## Safety net
 
@@ -83,8 +88,8 @@ To protect notes you haven't edited yet, run **Snapshot every note** once from t
 | `[` / `]` | previous / next change | |
 | `T` | open Time Travel | |
 | Space | | pause / play typing |
-| Drag / scroll | | move through time |
-| `V` | | switch Flat / 3D |
+| Scroll / drag | | move through time (locks onto the nearest moment) |
+| `D` | | deleted passages |
 | Esc | | back to history |
 
 ## For developers

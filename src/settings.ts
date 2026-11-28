@@ -32,8 +32,8 @@ export interface VHSettings {
 	replaySpeed: number;
 	/** shorten long pauses during playback */
 	skipPauses: boolean;
-	/** Time Travel camera */
-	travelView: "flat" | "3d";
+	/** how Time Travel moves between moments (reading is always top-down) */
+	travelMotion: "1d" | "2d" | "3d";
 }
 
 export const DEFAULT_SETTINGS: VHSettings = {
@@ -54,7 +54,7 @@ export const DEFAULT_SETTINGS: VHSettings = {
 	replay: "loop",
 	replaySpeed: 1,
 	skipPauses: true,
-	travelView: "flat",
+	travelMotion: "3d",
 };
 
 export function parseExtensions(s: string): string[] {

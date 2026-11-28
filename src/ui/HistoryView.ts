@@ -60,6 +60,7 @@ export class HistoryView extends ItemView {
 	private travel: TimeTravel | null = null;
 	private removed: RemovedEntry[] = [];
 	private passage: RemovedEntry | null = null;
+	private showDeleted = false;
 	private scanToken = 0;
 	private resizeObserver: ResizeObserver | null = null;
 
@@ -315,7 +316,8 @@ export class HistoryView extends ItemView {
 		cards.forEach((c, i) => c.versions.forEach((v) => cardOf.set(v.pos, i)));
 		return this.removed
 			.filter((r) => cardOf.has(r.atPos))
-			.map((r) => ({ key: r.key, card: cardOf.get(r.atPos)!, text: r.text, words: r.words, title: timeLabel(r.time) }));
+			.map((r) => ({ key: r.key, card: cardOf.get(r.atPos)!, text: r.text, words: r.words, title: whenLabel(r.time) }))
+			.reverse();
 	}
 
 	/** Show a removed passage on its own, ready to put back. */
@@ -601,6 +603,20 @@ export class HistoryView extends ItemView {
 		const multi = (this.history?.devices.length ?? 0) > 1;
 		const visible: TimelineItem[] = [];
 		for (const day of this.days) for (const i of day.items) if (!this.namedOnly || i.kind === "named") visible.push(i);
+		if (this.removed.length || this.showDeleted) {
+			const t = el.createDiv({ cls: "vh-list-toggle", attr: { role: "button" } });
+			setIcon(t.createSpan({ cls: "vh-list-toggle-icon" }), this.showDeleted ? "arrow-left" : "layers");
+			t.createSpan({ text: this.showDeleted ? "Versions" : `Deleted passages · ${this.removed.length}` });
+			t.addEventListener("click", () => {
+				this.showDeleted = !this.showDeleted;
+				this.renderList();
+				this.markSelected();
+			});
+		}
+		if (this.showDeleted) {
+			this.renderDeletedList(el);
+			return;
+		}
 		const lanes = this.laneLayout(visible);
 		const maxLane = this.branches.reduce((m, b) => Math.max(m, b.lane), 0);
 		el.toggleClass("has-lanes", !!lanes);
@@ -617,8 +633,6 @@ export class HistoryView extends ItemView {
 				if (item.kind === "named") this.renderRow(group, item.version, item.key, { named: true, multi });
 				else if (item.versions.length === 1) this.renderRow(group, item.versions[0], item.key, { multi });
 				else this.renderSession(group, item, multi);
-				const versionsHere = new Set((item.kind === "named" ? [item.version] : item.versions).map((v) => v.pos));
-				for (const r of this.removed.filter((x) => versionsHere.has(x.atPos))) this.renderRemovedRow(group, r);
 				const info = lanes?.get(item.key);
 				if (info) {
 					const added = Array.from(group.children).slice(before) as HTMLElement[];
@@ -698,6 +712,25 @@ export class HistoryView extends ItemView {
 		if (open) {
 			const kids = parent.createDiv({ cls: "vh-children" });
 			for (let i = s.versions.length - 1; i >= 0; i--) this.renderRow(kids, s.versions[i], s.versions[i].id, { child: true });
+		}
+	}
+
+	/** Everything you wrote and later deleted, newest first, grouped by day. */
+	private renderDeletedList(el: HTMLElement): void {
+		if (!this.removed.length) {
+			el.createDiv({ cls: "vh-list-empty", text: "Nothing you've written has been deleted." });
+			return;
+		}
+		let day = "";
+		let group: HTMLElement | null = null;
+		for (const r of [...this.removed].reverse()) {
+			const d = dayLabel(localDayKey(r.time));
+			if (d !== day || !group) {
+				day = d;
+				group = el.createDiv({ cls: "vh-group" });
+				group.createDiv({ cls: "vh-group-title", text: d });
+			}
+			this.renderRemovedRow(group, r);
 		}
 	}
 
@@ -859,9 +892,9 @@ export class HistoryView extends ItemView {
 				settings.skipPauses = b;
 				persist();
 			},
-			view: () => settings.travelView,
-			setView: (v) => {
-				settings.travelView = v;
+			motion: () => settings.travelMotion,
+			setMotion: (m) => {
+				settings.travelMotion = m;
 				persist();
 			},
 			onPutBack: (r) => {

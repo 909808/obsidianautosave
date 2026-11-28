@@ -473,6 +473,29 @@
 	color: var(--text-faint);
 }
 /* passages you wrote and later deleted */
+.vh-list-toggle {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	margin: 10px 2px 2px;
+	padding: 6px 10px;
+	border-radius: var(--radius-s, 5px);
+	font-size: var(--font-ui-smaller);
+	font-weight: 500;
+	color: var(--text-muted);
+	cursor: pointer;
+}
+.vh-list-toggle:hover {
+	color: var(--text-normal);
+	background: var(--nav-item-background-hover, var(--background-modifier-hover));
+}
+.vh-list-toggle-icon {
+	display: inline-flex;
+}
+.vh-list-toggle-icon svg {
+	width: 13px;
+	height: 13px;
+}
 .vh-passage {
 	margin-top: 10px;
 	padding: 22px 26px 18px;
@@ -947,6 +970,100 @@
 }
 .vh-tt-card.is-ghost .vh-tt-cbody {
 	font-size: 13.5px;
+}
+
+/* 1D: driving through the moments in between, holding on to the frame you read in */
+.vh-tt.is-tunneling .vh-tt-scene {
+	opacity: 0.1;
+	transition: opacity 180ms ease;
+}
+.vh-tt-scene {
+	transition: opacity 260ms ease;
+}
+.vh-tt-tunnel {
+	position: absolute;
+	left: 0;
+	top: 0;
+	bottom: 0;
+	z-index: 1;
+	perspective: 900px;
+	pointer-events: none;
+	transition: opacity 200ms ease;
+}
+.vh-tt-tunnel.is-done {
+	opacity: 0;
+}
+.vh-tt-tplane {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	border-radius: 12px;
+	background: var(--vh-panel);
+	border: 1px solid var(--vh-edge);
+	box-shadow: 0 30px 60px -30px rgba(0, 0, 0, 0.45);
+	will-change: transform, opacity;
+	backface-visibility: hidden;
+}
+.vh-tt-tframe {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	transform: translate(-50%, -50%);
+	z-index: 2000;
+	border-radius: 13px;
+	border: 1.5px solid rgb(var(--vh-tt-accent-rgb));
+	box-shadow: 0 0 0 5px rgba(var(--vh-tt-accent-rgb), 0.12);
+}
+
+/* the layer of deletions beneath the plane */
+.vh-tt-delbtn {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+	padding: 4px 11px 4px 9px;
+	border-radius: 8px;
+	font-size: 12.5px;
+	font-weight: 500;
+	color: var(--text-muted);
+	cursor: pointer;
+	transition: color 140ms ease, background-color 160ms ease;
+}
+.vh-tt-delbtn:hover {
+	color: var(--text-normal);
+	background: rgba(var(--vh-ink-rgb), 0.05);
+}
+.vh-tt-delbtn.is-active {
+	color: rgb(var(--vh-tt-accent-rgb));
+	background: rgba(var(--vh-tt-accent-rgb), 0.12);
+}
+.vh-tt-delicon {
+	display: inline-flex;
+}
+.vh-tt-delicon svg {
+	width: 14px;
+	height: 14px;
+}
+.vh-tt-hint + .vh-tt-delbtn {
+	margin-left: 4px;
+}
+.vh-tt-card.is-deleted {
+	cursor: grab;
+	border-style: dashed;
+}
+.vh-tt-card.is-deleted:active {
+	cursor: grabbing;
+}
+.vh-tt-card.is-deleted .vh-tt-cbody {
+	overflow-y: auto;
+	color: var(--text-normal);
+	font-size: 14.5px;
+}
+.vh-tt-card.is-deleted .vh-tt-crestore {
+	opacity: 0.85;
 }
 
 /* replay: the caret, and deleted text folding closed */
