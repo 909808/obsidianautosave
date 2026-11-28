@@ -1,7 +1,7 @@
 import { hashText } from "./hash";
 
 /**
- * Key-by-key typing record, stored next to each version so Time Travel can
+ * Key-by-key typing record, stored next to each version so Lanes can
  * replay how the text was written, at the speed it was written.
  *
  * Entry: [msSincePreviousKey, position, deletedCount, insertedText, gaps?]
@@ -116,12 +116,15 @@ export class TypingRecorder {
 
 // ───────────────────────────── replay ─────────────────────────────
 
+/** t = position in the replay (ms, long pauses shortened); real = the clock time it happened (epoch ms) */
 export type ReplayStep =
-	| { t: number; kind: "edit"; pos: number; del: number; ins: string; typed: boolean }
-	| { t: number; kind: "set"; text: string };
+	| { t: number; real: number; kind: "edit"; pos: number; del: number; ins: string; typed: boolean }
+	| { t: number; real: number; kind: "set"; text: string };
 
 export interface ReplayPlan {
 	start: string;
+	/** clock time of the start text */
+	startReal: number;
 	steps: ReplayStep[];
 	/** total replay length in ms (pauses already shortened) */
 	duration: number;
@@ -132,6 +135,8 @@ export interface ReplayPart {
 	rec: TypingRecording | null;
 	/** exact text of the version this part ends at */
 	text: string;
+	/** when that version was saved */
+	time?: number;
 }
 
 /**
@@ -150,11 +155,15 @@ export function buildReplay(
 	let cur = start;
 	let t = 0;
 	let typedKeys = 0;
+	const first = parts[0];
+	const startReal = first?.rec?.s ?? first?.time ?? 0;
+	let real = startReal;
 	for (const part of parts) {
 		if (part.rec && hashText(cur) === part.rec.b) {
 			const local: ReplayStep[] = [];
 			let sim = cur;
 			let lt = t;
+			let lr = Math.max(real, part.rec.s);
 			let keys = 0;
 			let ok = true;
 			for (const [dt, pos, del, ins, gaps] of part.rec.e) {
@@ -163,26 +172,36 @@ export function buildReplay(
 					break;
 				}
 				lt += Math.min(dt, maxPause);
+				lr += dt;
 				if (gaps && del === 0 && ins.length) {
 					for (let i = 0; i < ins.length; i++) {
-						if (i > 0) lt += Math.min((gaps[i - 1] ?? 0) * 10, maxKeyGap);
-						local.push({ t: lt, kind: "edit", pos: pos + i, del: 0, ins: ins[i], typed: true });
+						if (i > 0) {
+							const g = (gaps[i - 1] ?? 0) * 10;
+							lt += Math.min(g, maxKeyGap);
+							lr += g;
+						}
+						local.push({ t: lt, real: lr, kind: "edit", pos: pos + i, del: 0, ins: ins[i], typed: true });
 					}
 					keys += ins.length;
 				} else if (gaps && !ins && del > 0) {
 					for (let i = 0; i < del; i++) {
-						if (i > 0) lt += Math.min((gaps[i - 1] ?? 0) * 10, maxKeyGap);
-						local.push({ t: lt, kind: "edit", pos: pos + del - 1 - i, del: 1, ins: "", typed: true });
+						if (i > 0) {
+							const g = (gaps[i - 1] ?? 0) * 10;
+							lt += Math.min(g, maxKeyGap);
+							lr += g;
+						}
+						local.push({ t: lt, real: lr, kind: "edit", pos: pos + del - 1 - i, del: 1, ins: "", typed: true });
 					}
 					keys += del;
 				} else {
-					local.push({ t: lt, kind: "edit", pos, del, ins, typed: false });
+					local.push({ t: lt, real: lr, kind: "edit", pos, del, ins, typed: false });
 				}
 				sim = sim.slice(0, pos) + ins + sim.slice(pos + del);
 			}
 			if (ok && sim === part.text) {
 				steps.push(...local);
 				t = lt;
+				real = lr;
 				typedKeys += keys;
 				cur = sim;
 				continue;
@@ -190,11 +209,12 @@ export function buildReplay(
 		}
 		if (cur !== part.text) {
 			t += 350;
-			steps.push({ t, kind: "set", text: part.text });
+			real = part.time ?? real;
+			steps.push({ t, real, kind: "set", text: part.text });
 			cur = part.text;
 		}
 	}
-	return { start, steps, duration: t, typedKeys };
+	return { start, startReal, steps, duration: t, typedKeys };
 }
 
 export function applyStep(text: string, s: ReplayStep): { text: string; caret: number } {

@@ -1,25 +1,20 @@
 # AutoSave & Version History for Obsidian
 
-Word-style AutoSave for your notes. Every change is saved as a version while you type, and nothing is ever overwritten. When you restore an old version, the edits you'd moved past are kept as a branch you can go back to. You can also travel through your note's history in 3D and watch your writing replay key by key.
+Word-style AutoSave for your notes. Every change is saved as a version while you type, and nothing is ever overwritten. Restoring an old version keeps the edits you'd moved past as a branch you can go back to. Anything you delete stays in the history, at the spot where you deleted it.
 
-![Time Travel](docs/time-travel.gif)
-
-![Time Travel, light](docs/time-travel-light.png)
+![Lanes](docs/lanes.gif)
 
 ## History view
 
-Open it from the clock button on any note, the **Saved** indicator in the status bar, or by right-clicking a note.
+Open it from the clock button on any note, the **Saved** indicator in the status bar, or by right-clicking a note. It sits in a normal tab, with no extra header. Its buttons are in the tab's own header: **Lanes** and the **⋯** menu.
 
 ![Version history](docs/history-light.png)
 
-- **The version list** groups your saves by day and by editing session. When branches exist, they show up as lanes next to the main line.
-- **Changes** shows what changed in the selected version, word by word. Added text is shaded green and removed text is struck through.
+- **The version list** groups your saves by day and by editing session. Branches show up as lanes next to the main line.
+- **Changes** shows what changed in the selected version, word by word. Added text is shaded and removed text is struck through.
 - **Compare** shows how an old version differs from your note now. **Click any single change to undo just that part.**
 - **Read** shows the version as formatted text.
-- **Restore** never overwrites anything. Your current text is saved first, the old version becomes the current one, and everything after it stays intact as a **branch**. Undoing a restore makes that branch current again.
-- **Deleted passages:** anything you wrote and later deleted (six words or more) is kept, behind the **Deleted passages** button above the list. That includes text removed gradually while holding backspace, and text typed and deleted before it was ever saved, recovered from the typing record. Open one to **Put back**, copy it, or restore the version that had it.
-
-![A removed passage](docs/removed-passage.png)
+- **Restore** never overwrites anything. Your current text is saved first, then the old version becomes the current one, and everything after it stays intact as a **branch**. Undoing a restore makes that branch current again.
 - **The ⋯ menu** lets you:
   - name a version
   - copy its text
@@ -27,25 +22,34 @@ Open it from the clock button on any note, the **Saved** indicator in the status
   - hide unchanged text
   - show named versions only
 
-## Time Travel
+### Deleting freely
 
-Press **Time Travel** (or `T`). Every moment in the note's life is a card lying on one plane, along a diagonal line. The line is green in light mode and purple in dark mode. Branches run on parallel lines and bend off where they began, and a quiet strip crosses the lines at **now**.
+Delete whatever you like: it's still in the history, where it happened.
 
-**You always read top-down (2D).** You're head-on above one card: full size, sharp, with its typing replaying live, key by key, in real time. The rest of the line runs off to the corners, half-faded.
+- A session that removed a passage says so in the list (*2 passages removed*).
+- Open it in **Changes** and the deleted text is right there, struck through, in place.
+- Click it and choose **Put back into the note**. It goes back where it was in your note as it is now, even if you've written more since.
 
-**Scroll to move through time.** Scrolling slides you along the line and locks onto the nearest moment when you stop. Over a long card, scrolling reads its text first, then carries on to the next moment.
+This also catches text deleted gradually with backspace, and text typed and deleted between saves (from the typing record).
 
-**How you travel** between moments when you click one, use the arrow keys or click the timeline is up to you (top bar):
+## Lanes
 
-- **1D:** you hold on to the frame you're reading in and drive straight through the moments in between. Each one comes out of the distance, turning slightly, and passes through the frame until your destination settles into it.
-- **2D:** stays top-down and slides across the plane.
-- **3D:** rises at an angle over the plane while you travel, so you see where everything is, then comes back down top-down. It's a way of travelling, not a place to stay.
+Press the **Lanes** button in the tab header (or `L`) to see the same history as a map.
 
-**Deleted** (top bar, or `D`) tilts the plane and takes you down to the layer beneath it, holding everything you wrote and later deleted. Read any passage, **Put back** to return it to your note, copy it, or drag it straight into a note. `Esc` or the same button brings you back up.
+![Lanes, zoomed out](docs/lanes-light.png)
 
-The gear on a card opens playback speeds (1× to 8×) and *Skip long pauses*. The regular history view never animates.
+- **Each card is a moment**, laid out left to right in time. The main line is a green lane in light mode and purple in dark mode. Each branch runs on its own grey lane above it, joined where it split off.
+- **Move around it like a canvas.** Drag, or scroll with two fingers on a trackpad, and it settles on the nearest card when you stop. A mouse wheel moves along time. Clicking a card or using the arrow keys travels there *along the lanes*, never cutting across.
+- **Zoom in to open a moment.** Pinch in (or press `+`, `Enter`, or double-click) and the card opens full size and replays how it was typed, key by key.
+  - Pause it with `Space`, and drag the slider to any point.
+  - The clock shows the exact time of what's on screen.
+  - The speed chip cycles 1× to 8×.
+- **Zoom out to roam again.** While a card is open, scrolling reads it and never moves the map. Pinch out (or press `−` or `Esc`) to close it.
+- **Open this moment** takes the exact text on screen, even between two saves, back to the history view (*instance mode*). There you can see its changes, compare it with your note, or **Restore** it. A restored moment is saved as a new version, and nothing after it is lost.
 
-![Deleted passages](docs/deletions.png)
+![An open moment](docs/lanes-open-dark.png)
+
+![The exact moment, in the history view](docs/moment-dark.png)
 
 ## Safety net
 
@@ -81,28 +85,28 @@ To protect notes you haven't edited yet, run **Snapshot every note** once from t
 
 ## Keyboard
 
-| | History view | Time Travel |
+| | History view | Lanes |
 |---|---|---|
-| ↑ / ↓ | move through the list | back / forward in time |
+| ↑ / ↓ | move through the list | switch lane |
 | ← / → | step one save at a time | back / forward in time |
 | `[` / `]` | previous / next change | |
-| `T` | open Time Travel | |
+| `L` | open Lanes | |
+| `+` / `Enter` | | open the moment |
+| `−` | | close it / zoom out |
 | Space | | pause / play typing |
-| Scroll / drag | | move through time (locks onto the nearest moment) |
-| `D` | | deleted passages |
-| Esc | | back to history |
+| Esc | | close the moment, then back to the list |
 
 ## For developers
 
 ```bash
 npm install
-npm test        # storage, deltas, corruption, renames, restore, retries, typing replay, branches
+npm test        # storage, deltas, corruption, renames, restore, retries, typing replay, branches, removed passages
 npm run build   # type-check and bundle main.js
 ```
 
 The code is in `src/`:
 
-- `core/`: storage, the branch timeline, and the typing recorder/replay, with no Obsidian dependencies
+- `core/`: storage, the branch timeline, removed-passage tracking, and the typing recorder/replay, with no Obsidian dependencies
 - `tracker.ts`: decides when to save
 - `typingCapture.ts`: the editor hook for typing
-- `ui/`: the history view, Time Travel and replay
+- `ui/`: the history view, Lanes and replay

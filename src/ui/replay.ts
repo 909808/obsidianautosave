@@ -2,6 +2,10 @@ import { ReplayPlan, applyStep } from "../core/typing";
 
 export interface ReplayState {
 	progress: number;
+	/** position in the replay (ms) */
+	at: number;
+	/** clock time of what's on screen (epoch ms) */
+	real: number;
 	wpm: number | null;
 	playing: boolean;
 	done: boolean;
@@ -42,6 +46,8 @@ export class ReplayPlayer {
 	private typedTimes: number[];
 	private speed: number;
 	private scrollTarget: number | null = null;
+	/** text every 250 steps, so seeking is quick */
+	private checkpoints: { i: number; text: string }[] | null = null;
 
 	constructor(private el: HTMLElement, private plan: ReplayPlan, private opts: ReplayOptions) {
 		this.speed = opts.speed;
@@ -49,6 +55,54 @@ export class ReplayPlayer {
 		this.text = plan.start;
 		el.addClass("is-replaying");
 		this.render();
+	}
+
+	get duration(): number {
+		return this.plan.duration;
+	}
+
+	/** The exact text on screen right now. */
+	get currentText(): string {
+		return this.text;
+	}
+
+	/** When the text on screen was typed (epoch ms). */
+	get currentReal(): number {
+		return this.next > 0 ? this.plan.steps[this.next - 1].real : this.plan.startReal;
+	}
+
+	/** Jump to a point in the replay (ms) and pause there. */
+	seek(ms: number): void {
+		this.pause();
+		const steps = this.plan.steps;
+		if (!this.checkpoints) {
+			this.checkpoints = [{ i: 0, text: this.plan.start }];
+			let t = this.plan.start;
+			for (let i = 0; i < steps.length; i++) {
+				t = applyStep(t, steps[i]).text;
+				if ((i + 1) % 250 === 0) this.checkpoints.push({ i: i + 1, text: t });
+			}
+		}
+		let cp = this.checkpoints[0];
+		for (const c of this.checkpoints) if (c.i === 0 || steps[c.i - 1].t <= ms) cp = c;
+		let text = cp.text;
+		let i = cp.i;
+		let caret = -1;
+		while (i < steps.length && steps[i].t <= ms) {
+			const r = applyStep(text, steps[i]);
+			text = r.text;
+			caret = r.caret;
+			i++;
+		}
+		this.text = text;
+		this.next = i;
+		this.caret = i < steps.length ? caret : -1;
+		this.elapsed = ms;
+		this.done = i >= steps.length;
+		this.holdUntil = 0;
+		this.ghosts = [];
+		this.render();
+		this.emit();
 	}
 
 	setSpeed(s: number): void {
@@ -67,6 +121,7 @@ export class ReplayPlayer {
 		if (this.playing) return;
 		if (this.done) this.restart();
 		this.playing = true;
+		this.el.addClass("is-playing");
 		this.last = performance.now();
 		this.raf = requestAnimationFrame((t) => this.frame(t));
 		this.emit();
@@ -74,6 +129,7 @@ export class ReplayPlayer {
 
 	pause(): void {
 		this.playing = false;
+		this.el.removeClass("is-playing");
 		cancelAnimationFrame(this.raf);
 		this.emit();
 	}
@@ -98,7 +154,7 @@ export class ReplayPlayer {
 
 	destroy(finalText?: string): void {
 		this.pause();
-		this.el.removeClass("is-replaying");
+		this.el.removeClass("is-replaying", "is-playing");
 		this.el.empty();
 		this.el.setText(finalText ?? this.text);
 	}
@@ -222,6 +278,8 @@ export class ReplayPlayer {
 	private emit(): void {
 		this.opts.onUpdate?.({
 			progress: this.plan.duration ? Math.min(1, this.elapsed / this.plan.duration) : 1,
+			at: Math.min(this.elapsed, this.plan.duration),
+			real: this.currentReal,
 			wpm: this.done ? null : this.wpm(),
 			playing: this.playing,
 			done: this.done,

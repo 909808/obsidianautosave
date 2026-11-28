@@ -6,7 +6,7 @@ import { Branch, DayGroup, SessionItem, TimelineItem, TimelineVersion, buildTime
 import { Hunk, Piece, diffStats, diffTexts, newText, revertHunk } from "../core/textdiff";
 import { renderDiff } from "./diffRender";
 import { TextPromptModal, undoNotice } from "./modals";
-import { TimeTravel, TravelCard, TravelRemoved } from "./TimeTravel";
+import { LaneCard, LaneMoment, Lanes } from "./Lanes";
 import { scanRemovedPassages } from "../core/removed";
 import { icon as setIcon } from "./icons";
 import { dayLabel, fileStamp, formatCount, plural, timeLabel, whenLabel } from "../time";
@@ -24,6 +24,18 @@ interface RemovedEntry {
 	text: string;
 	words: number;
 	time: number;
+}
+
+/** An exact moment from the typing replay (or a saved version), opened from Lanes. */
+interface Instance {
+	text: string;
+	time: number;
+	exact: boolean;
+	/** text it grew from, for "Changes" */
+	base: string | null;
+	/** the saved version it belongs to, so restoring it starts a branch from there */
+	fork: { time: number; hash: string } | null;
+	cardKey: string;
 }
 
 interface Selection {
@@ -57,16 +69,13 @@ export class HistoryView extends ItemView {
 	private changeEls: HTMLElement[] = [];
 	private focusedChange = -1;
 	private preview: Component | null = null;
-	private travel: TimeTravel | null = null;
+	private lanes: Lanes | null = null;
+	private lanesBtn: HTMLElement | null = null;
+	private instance: Instance | null = null;
 	private removed: RemovedEntry[] = [];
-	private passage: RemovedEntry | null = null;
-	private showDeleted = false;
 	private scanToken = 0;
 	private resizeObserver: ResizeObserver | null = null;
 
-	private titleEl!: HTMLElement;
-	private subtitleEl!: HTMLElement;
-	private travelBtn!: HTMLButtonElement;
 	private restoreBtn!: HTMLButtonElement;
 	private modeButtons = new Map<ViewMode, HTMLElement>();
 	private statsEl!: HTMLElement;
@@ -97,7 +106,8 @@ export class HistoryView extends ItemView {
 
 	getDisplayText(): string {
 		if (!this.notePath) return "Version history";
-		return `History: ${this.noteName()}`;
+		const gone = this.notePath && !(this.app.vault.getAbstractFileByPath(this.notePath) instanceof TFile);
+		return `History: ${this.noteName()}${gone ? " (deleted)" : ""}`;
 	}
 
 	private noteName(): string {
@@ -116,7 +126,8 @@ export class HistoryView extends ItemView {
 			this.sel = null;
 			this.followLatest = true;
 			this.expanded.clear();
-			this.closeTravel(false);
+			this.instance = null;
+			this.closeLanes();
 			this.updateTabTitle();
 			await this.reload();
 		}
@@ -131,6 +142,8 @@ export class HistoryView extends ItemView {
 
 	async onOpen(): Promise<void> {
 		this.buildDom();
+		// the history's own buttons live in the view header, like any other tab
+		this.lanesBtn = this.addAction("git-branch", "Lanes: see the history as a map", () => this.toggleLanes());
 		const tracker = this.plugin.tracker;
 		this.registerEvent(
 			tracker.on("version", (...a: unknown[]) => {
@@ -172,8 +185,8 @@ export class HistoryView extends ItemView {
 		this.resizeObserver?.disconnect();
 		this.preview?.unload();
 		this.preview = null;
-		this.travel?.destroy();
-		this.travel = null;
+		this.lanes?.destroy();
+		this.lanes = null;
 	}
 
 	private iconButton(parent: HTMLElement, icon: string, label: string, onClick: (e: MouseEvent) => void): HTMLElement {
@@ -195,19 +208,6 @@ export class HistoryView extends ItemView {
 		root.addClass("vh-view");
 		root.tabIndex = -1;
 
-		const header = root.createDiv({ cls: "vh-header" });
-		const titles = header.createDiv({ cls: "vh-titles" });
-		this.titleEl = titles.createDiv({ cls: "vh-title" });
-		this.subtitleEl = titles.createDiv({ cls: "vh-subtitle" });
-		const actions = header.createDiv({ cls: "vh-actions" });
-		this.travelBtn = actions.createEl("button", { cls: "vh-travel-btn", attr: { "aria-label": "Fly through your versions" } });
-		setIcon(this.travelBtn.createSpan({ cls: "vh-btn-icon" }), "gallery-vertical-end");
-		this.travelBtn.createSpan({ text: "Time Travel" });
-		this.travelBtn.addEventListener("click", () => this.openTravel());
-		this.restoreBtn = actions.createEl("button", { cls: "mod-cta", text: "Restore" });
-		this.restoreBtn.addEventListener("click", () => void this.restoreSelected());
-		this.iconButton(actions, "more-horizontal", "More", (e) => this.moreMenu(e));
-
 		const body = root.createDiv({ cls: "vh-body" });
 		const main = body.createDiv({ cls: "vh-main" });
 		const bar = main.createDiv({ cls: "vh-bar" });
@@ -223,6 +223,8 @@ export class HistoryView extends ItemView {
 		this.iconButton(this.navEl, "chevron-up", "Previous change  [", () => this.moveChange(-1));
 		this.navLabel = this.navEl.createSpan({ cls: "vh-nav-label" });
 		this.iconButton(this.navEl, "chevron-down", "Next change  ]", () => this.moveChange(1));
+		this.restoreBtn = info.createEl("button", { cls: "mod-cta vh-restore", text: "Restore" });
+		this.restoreBtn.addEventListener("click", () => void this.restoreSelected());
 
 		this.scrollerEl = main.createDiv({ cls: "vh-scroller" });
 		this.captionEl = this.scrollerEl.createDiv({ cls: "vh-caption" });
@@ -249,7 +251,7 @@ export class HistoryView extends ItemView {
 			h = await this.plugin.store.loadHistory(path);
 		} catch (e) {
 			if (token !== this.loadToken) return;
-			this.renderTitle();
+			this.updateTabTitle();
 			this.showEmpty("Couldn't read this note's history", e instanceof Error ? e.message : String(e), false);
 			return;
 		}
@@ -259,10 +261,10 @@ export class HistoryView extends ItemView {
 		this.versions = tl.versions;
 		this.branches = tl.branches;
 		this.days = buildTimeline(this.versions, this.plugin.settings.sessionGapMinutes * 60_000);
-		this.renderTitle();
+		this.updateTabTitle();
 		this.renderList();
 		this.restoreSelection();
-		this.travel?.update(this.travelCards(), this.travelRemoved());
+		this.lanes?.update(this.laneCards());
 		void this.scanRemovals();
 	}
 
@@ -306,48 +308,8 @@ export class HistoryView extends ItemView {
 		if (changed) {
 			this.renderList();
 			this.markSelected();
-			this.travel?.update(this.travelCards(), this.travelRemoved());
+			this.lanes?.update(this.laneCards());
 		}
-	}
-
-	private travelRemoved(): TravelRemoved[] {
-		const cards = this.travelCards();
-		const cardOf = new Map<number, number>();
-		cards.forEach((c, i) => c.versions.forEach((v) => cardOf.set(v.pos, i)));
-		return this.removed
-			.filter((r) => cardOf.has(r.atPos))
-			.map((r) => ({ key: r.key, card: cardOf.get(r.atPos)!, text: r.text, words: r.words, title: whenLabel(r.time) }))
-			.reverse();
-	}
-
-	/** Show a removed passage on its own, ready to put back. */
-	private showRemoved(r: RemovedEntry): void {
-		this.passage = r;
-		this.renderToken++;
-		this.resetDoc();
-		this.setNav([]);
-		this.setStats(null);
-		for (const btn of this.modeButtons.values()) btn.removeClass("is-active");
-		this.setCaption(
-			r.unsaved
-				? `Written and removed before ${timeLabel(r.time)} — it was never in a saved version, but the typing record kept it`
-				: `In the version from ${whenLabel(this.versions[r.fromPos].time)} · removed by ${timeLabel(r.time)}`
-		);
-		this.subtitleEl.setText(`Removed passage  ·  ${plural(r.words, "word")}`);
-		this.restoreBtn.addClass("is-hidden");
-		const box = this.docEl.createDiv({ cls: "vh-passage" });
-		box.createDiv({ cls: "vh-passage-text", text: r.text });
-		const actions = box.createDiv({ cls: "vh-passage-actions" });
-		if (this.noteFile()) actions.createEl("button", { cls: "mod-cta", text: "Put back" }).addEventListener("click", () => void this.putBack(r));
-		actions.createEl("button", { text: "Copy" }).addEventListener("click", () => void this.copy(r.text));
-		if (r.fromPos >= 0 && this.canRestore(this.versions[r.fromPos])) {
-			actions.createEl("button", { text: "Restore the version with it" }).addEventListener("click", () => {
-				const v = this.versions[r.fromPos];
-				this.select({ pos: v.pos, basePos: v.parent, key: v.id }, { render: false });
-				void this.restoreSelected();
-			});
-		}
-		this.scrollerEl.scrollTop = 0;
 	}
 
 	/** Put a removed passage back where it was, keeping everything written since. */
@@ -436,8 +398,9 @@ export class HistoryView extends ItemView {
 		}
 		if (!next) return;
 		const changed = !prev || prev.key !== next.key || prev.pos !== next.pos || prev.basePos !== next.basePos;
-		if (this.passage) {
+		if (this.instance) {
 			this.sel = next;
+			if (this.mode === "current") void this.renderContent(false);
 			return;
 		}
 		this.select(next, { render: changed || this.mode === "current", fresh: changed && !prev });
@@ -445,7 +408,7 @@ export class HistoryView extends ItemView {
 
 	private select(sel: Selection, opts: { render?: boolean; fresh?: boolean } = {}): void {
 		this.sel = sel;
-		this.passage = null;
+		this.instance = null;
 		this.followLatest = sel.pos === this.versions.length - 1;
 		for (const item of this.items()) {
 			if (item.kind === "session" && item.key !== sel.key && item.versions.some((x) => x.id === sel.key) && !this.expanded.has(item.key)) {
@@ -454,7 +417,6 @@ export class HistoryView extends ItemView {
 			}
 		}
 		this.markSelected(true);
-		this.renderSubtitle();
 		this.restoreBtn.toggleClass("is-hidden", !this.canRestore(this.versions[sel.pos]));
 		if (opts.render !== false) void this.renderContent(opts.fresh !== false, true);
 	}
@@ -465,25 +427,9 @@ export class HistoryView extends ItemView {
 
 	// ─────────────────────────── header ───────────────────────────
 
-	private renderTitle(): void {
-		this.titleEl.empty();
-		this.titleEl.createSpan({ text: this.noteName() });
-		if (!this.noteFile()) this.titleEl.createSpan({ cls: "vh-tag", text: "Deleted" });
-	}
-
-	private renderSubtitle(): void {
-		this.subtitleEl.empty();
-		const v = this.sel ? this.versions[this.sel.pos] : null;
-		if (!v) return;
-		const parts = [v.isLatest && this.noteFile() ? "Current version" : whenLabel(v.time), plural(v.words, "word")];
-		if (v.name) parts.unshift(v.name);
-		if ((this.history?.devices.length ?? 0) > 1 && v.device !== this.plugin.deviceId) parts.push(v.deviceName);
-		this.subtitleEl.setText(parts.join("  ·  "));
-	}
-
-	private moreMenu(e: MouseEvent): void {
-		const v = this.sel ? this.versions[this.sel.pos] : null;
-		const menu = new Menu();
+	/** The view's own ⋯ menu (in the header) carries the less frequent actions. */
+	onPaneMenu(menu: Menu, source: string): void {
+		const v = !this.instance && this.sel ? this.versions[this.sel.pos] : null;
 		if (v) {
 			menu.addItem((i) => i.setTitle(v.name ? "Rename version…" : "Name this version…").setIcon("bookmark").onClick(() => this.nameVersion(v)));
 			menu.addItem((i) => i.setTitle("Copy text").setIcon("copy").onClick(() => void this.copyVersion(v)));
@@ -510,7 +456,8 @@ export class HistoryView extends ItemView {
 					this.markSelected();
 				})
 		);
-		menu.showAtMouseEvent(e);
+		menu.addSeparator();
+		super.onPaneMenu(menu, source);
 	}
 
 	// ─────────────────────────── version list ───────────────────────────
@@ -527,6 +474,13 @@ export class HistoryView extends ItemView {
 			default:
 				return null;
 		}
+	}
+
+	/** "1 paragraph removed" — so you can find where something was deleted. */
+	private removedNote(positions: number[]): string | null {
+		const set = new Set(positions);
+		const n = this.removed.filter((r) => set.has(r.atPos)).length;
+		return n ? `${n} ${n === 1 ? "passage" : "passages"} removed` : null;
 	}
 
 	private wordText(delta: number | null, total: number): string {
@@ -603,20 +557,6 @@ export class HistoryView extends ItemView {
 		const multi = (this.history?.devices.length ?? 0) > 1;
 		const visible: TimelineItem[] = [];
 		for (const day of this.days) for (const i of day.items) if (!this.namedOnly || i.kind === "named") visible.push(i);
-		if (this.removed.length || this.showDeleted) {
-			const t = el.createDiv({ cls: "vh-list-toggle", attr: { role: "button" } });
-			setIcon(t.createSpan({ cls: "vh-list-toggle-icon" }), this.showDeleted ? "arrow-left" : "layers");
-			t.createSpan({ text: this.showDeleted ? "Versions" : `Deleted passages · ${this.removed.length}` });
-			t.addEventListener("click", () => {
-				this.showDeleted = !this.showDeleted;
-				this.renderList();
-				this.markSelected();
-			});
-		}
-		if (this.showDeleted) {
-			this.renderDeletedList(el);
-			return;
-		}
 		const lanes = this.laneLayout(visible);
 		const maxLane = this.branches.reduce((m, b) => Math.max(m, b.lane), 0);
 		el.toggleClass("has-lanes", !!lanes);
@@ -675,6 +615,8 @@ export class HistoryView extends ItemView {
 				if (s) bits.push(s);
 			}
 			if (!this.branches[v.branch]?.isCurrent) bits.push("Branch");
+			const rm = this.removedNote([v.pos]);
+			if (rm) bits.push(rm);
 			if (opts.multi && v.device !== this.plugin.deviceId && v.source !== "external") bits.push(v.deviceName);
 			meta.setText(bits.join(" · "));
 		}
@@ -705,6 +647,8 @@ export class HistoryView extends ItemView {
 		bits.push(this.wordText(s.basePos < 0 ? null : s.wordDelta, last.words));
 		bits.push(plural(s.versions.length, "save"));
 		if (!this.branches[last.branch]?.isCurrent) bits.push("Branch");
+		const rm = this.removedNote(s.versions.map((v) => v.pos));
+		if (rm) bits.push(rm);
 		if (multi && last.device !== this.plugin.deviceId) bits.push(last.deviceName);
 		text.createDiv({ cls: "vh-item-meta", text: bits.join(" · ") });
 		row.addEventListener("click", () => this.select(this.itemSelection(s)));
@@ -713,46 +657,6 @@ export class HistoryView extends ItemView {
 			const kids = parent.createDiv({ cls: "vh-children" });
 			for (let i = s.versions.length - 1; i >= 0; i--) this.renderRow(kids, s.versions[i], s.versions[i].id, { child: true });
 		}
-	}
-
-	/** Everything you wrote and later deleted, newest first, grouped by day. */
-	private renderDeletedList(el: HTMLElement): void {
-		if (!this.removed.length) {
-			el.createDiv({ cls: "vh-list-empty", text: "Nothing you've written has been deleted." });
-			return;
-		}
-		let day = "";
-		let group: HTMLElement | null = null;
-		for (const r of [...this.removed].reverse()) {
-			const d = dayLabel(localDayKey(r.time));
-			if (d !== day || !group) {
-				day = d;
-				group = el.createDiv({ cls: "vh-group" });
-				group.createDiv({ cls: "vh-group-title", text: d });
-			}
-			this.renderRemovedRow(group, r);
-		}
-	}
-
-	private renderRemovedRow(parent: HTMLElement, r: RemovedEntry): void {
-		const row = parent.createDiv({ cls: "vh-item vh-removed", attr: { "data-key": r.key, role: "option", tabindex: "-1" } });
-		setIcon(row.createDiv({ cls: "vh-gutter" }), "corner-down-right");
-		const text = row.createDiv({ cls: "vh-item-text" });
-		const snippet = r.text.replace(/\s+/g, " ");
-		text.createDiv({ cls: "vh-item-title vh-removed-text", text: `“${snippet.length > 70 ? snippet.slice(0, 70) + "…" : snippet}”` });
-		text.createDiv({ cls: "vh-item-meta", text: `${r.unsaved ? "Typed and removed" : "Removed"} · ${timeLabel(r.time)} · ${plural(r.words, "word")}` });
-		row.addEventListener("click", () => {
-			this.showRemoved(r);
-			this.listEl.querySelectorAll(".vh-item.is-selected").forEach((x) => x.removeClass("is-selected"));
-			row.addClass("is-selected");
-		});
-		row.addEventListener("contextmenu", (e) => {
-			e.preventDefault();
-			const menu = new Menu();
-			if (this.noteFile()) menu.addItem((i) => i.setTitle("Put back into the note").setIcon("undo-2").onClick(() => void this.putBack(r)));
-			menu.addItem((i) => i.setTitle("Copy passage").setIcon("copy").onClick(() => void this.copy(r.text)));
-			menu.showAtMouseEvent(e);
-		});
 	}
 
 	private markSelected(scroll = false): void {
@@ -800,11 +704,21 @@ export class HistoryView extends ItemView {
 	}
 
 	private onKey(e: KeyboardEvent): void {
-		if (this.travel) return;
 		const t = e.target as HTMLElement;
-		if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t.isContentEditable) return;
 		if (e.metaKey || e.ctrlKey || e.altKey) return;
-		if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+		if (this.lanes) {
+			// Esc in Lanes: close the open moment first, then go back to the list
+			if (e.key === "Escape" && !e.defaultPrevented) {
+				this.closeLanes();
+				e.preventDefault();
+			}
+			return;
+		}
+		if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t.isContentEditable) return;
+		if (e.key === "l" || e.key === "L") {
+			this.openLanes();
+			e.preventDefault();
+		} else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
 			const rows = Array.from(this.listEl.querySelectorAll<HTMLElement>(".vh-item"));
 			const i = rows.findIndex((r) => r.hasClass("is-selected"));
 			const target = rows[i === -1 ? 0 : e.key === "ArrowUp" ? i - 1 : i + 1];
@@ -817,15 +731,12 @@ export class HistoryView extends ItemView {
 		} else if (e.key === "]" || e.key === "[") {
 			this.moveChange(e.key === "]" ? 1 : -1);
 			e.preventDefault();
-		} else if (e.key === "t" && this.versions.length) {
-			this.openTravel();
-			e.preventDefault();
 		}
 	}
 
-	// ─────────────────────────── time travel ───────────────────────────
+	// ─────────────────────────── lanes ───────────────────────────
 
-	private travelCards(): TravelCard[] {
+	private laneCards(): LaneCard[] {
 		const items = this.items().slice().reverse(); // oldest → newest
 		const cardOf = new Map<number, number>();
 		items.forEach((item, i) => {
@@ -836,28 +747,22 @@ export class HistoryView extends ItemView {
 			const first = versions[0];
 			const last = versions[versions.length - 1];
 			const before = first.parent >= 0 ? this.versions[first.parent] : null;
-			const day = localDayKey(last.time);
 			const a = timeLabel(first.time);
 			const b = timeLabel(last.time);
-			const short = versions.length > 1 && a !== b ? `${a} – ${b}` : b;
 			const title = versions.length > 1 && a !== b ? `${whenLabel(first.time).replace(/ at .*/, "")}, ${a} – ${b}` : whenLabel(last.time);
 			const bits: string[] = [];
 			if (item.kind === "named") bits.push(item.version.name ?? "");
-			const delta = before ? last.words - before.words : null;
 			if (last.source === "restore" && before && versions.length === 1) bits.push(`Restored from ${timeLabel(before.time)}`);
-			else bits.push(last.unchanged && versions.length === 1 ? "No changes" : this.wordText(delta, last.words));
-			if (versions.length > 1) bits.push(plural(versions.length, "save"));
-			const s = last.source === "restore" ? null : this.secondary(last);
-			if (s) bits.push(s);
+			else bits.push(last.unchanged && versions.length === 1 ? "No changes" : this.wordText(before ? last.words - before.words : null, last.words));
+			const rm = this.removedNote(versions.map((v) => v.pos));
+			if (rm) bits.push(rm);
 			return {
 				key: item.key,
 				versions,
 				before,
 				parentCard: before ? cardOf.get(before.pos) ?? -1 : -1,
 				title,
-				short,
-				meta: bits.join("  ·  "),
-				dayLabel: dayLabel(day),
+				meta: bits.join(" · "),
 				lane: last.lane,
 				isFork: !this.branches[last.branch]?.isCurrent,
 				isLatest: last.isLatest,
@@ -865,9 +770,15 @@ export class HistoryView extends ItemView {
 		});
 	}
 
-	private openTravel(): void {
-		if (this.travel || !this.versions.length) return;
-		const cards = this.travelCards();
+	private toggleLanes(): void {
+		if (this.lanes) this.closeLanes();
+		else this.openLanes();
+	}
+
+	/** Lanes: the same history, as a map you can roam. */
+	private openLanes(): void {
+		if (this.lanes || !this.versions.length) return;
+		const cards = this.laneCards();
 		let index = cards.length - 1;
 		if (this.sel) {
 			const key = this.sel.key;
@@ -876,89 +787,100 @@ export class HistoryView extends ItemView {
 			index = byKey >= 0 ? byKey : cards.findIndex((c) => c.versions.some((v) => v.pos === pos));
 			if (index < 0) index = cards.length - 1;
 		}
-		this.contentEl.addClass("is-traveling");
-		let restoring = false;
 		const settings = this.plugin.settings;
-		const persist = () => void this.plugin.saveSettings();
-		this.travel = new TimeTravel(this.contentEl, {
-			noteName: this.noteName(),
+		this.contentEl.addClass("is-lanes");
+		this.lanesBtn?.addClass("is-active");
+		if (this.lanesBtn) setIcon(this.lanesBtn, "list");
+		this.lanesBtn?.setAttr("aria-label", "Back to the list");
+		this.lanes = new Lanes(this.contentEl, {
+			getContent: (v) => this.plugin.store.getContent(v),
+			getTyping: (v) => this.plugin.store.getTyping(v),
+			replayMode: () => settings.replay,
 			speed: () => settings.replaySpeed,
 			setSpeed: (n) => {
 				settings.replaySpeed = n;
-				persist();
+				void this.plugin.saveSettings();
 			},
 			skipPauses: () => settings.skipPauses,
-			setSkipPauses: (b) => {
-				settings.skipPauses = b;
-				persist();
-			},
-			motion: () => settings.travelMotion,
-			setMotion: (m) => {
-				settings.travelMotion = m;
-				persist();
-			},
-			onPutBack: (r) => {
-				const entry = this.removed.find((x) => x.key === r.key);
-				if (entry) void this.putBack(entry);
-			},
-			onCopy: (t) => void this.copy(t),
-			getContent: (v) => this.plugin.store.getContent(v),
-			getTyping: (v) => this.plugin.store.getTyping(v),
-			replayMode: () => this.plugin.settings.replay,
 			canRestore: (c) => this.canRestore(c.versions[c.versions.length - 1]),
 			onRestore: (c) => {
 				const last = c.versions[c.versions.length - 1];
-				restoring = true;
-				this.closeTravel(true, c);
+				this.closeLanes();
 				this.select({ pos: last.pos, basePos: last.parent, key: c.key }, { render: false });
 				void this.restoreSelected();
 			},
-			onClose: (c) => {
-				this.travel = null;
-				this.contentEl.removeClass("is-traveling");
-				if (c && !restoring) {
-					const sel = this.findSelection(c.key);
-					if (sel) this.select(sel);
-				}
-				this.contentEl.focus({ preventScroll: true });
-			},
+			onOpenMoment: (m) => void this.openMoment(m),
 		});
-		this.travel.open(cards, this.travelRemoved(), index);
+		this.lanes.open(cards, index);
 	}
 
-	private closeTravel(animate: boolean, _card?: TravelCard): void {
-		if (!this.travel) return;
-		if (animate) {
-			this.travel.close();
-		} else {
-			this.travel.destroy();
-			this.travel = null;
-			this.contentEl.removeClass("is-traveling");
+	private closeLanes(): void {
+		if (!this.lanes) return;
+		this.lanes.destroy();
+		this.lanes = null;
+		this.contentEl.removeClass("is-lanes");
+		this.lanesBtn?.removeClass("is-active");
+		if (this.lanesBtn) setIcon(this.lanesBtn, "git-branch");
+		this.lanesBtn?.setAttr("aria-label", "Lanes: see the history as a map");
+		this.contentEl.focus({ preventScroll: true });
+	}
+
+	/** Open an exact moment (from the typing replay) in the regular view. */
+	private async openMoment(m: LaneMoment): Promise<void> {
+		const last = m.card.versions[m.card.versions.length - 1];
+		this.closeLanes();
+		// the saved version this moment belongs to: the last one at or before it
+		const owner = [...m.card.versions].reverse().find((v) => v.time <= m.time) ?? m.card.before ?? last;
+		let base: string | null = null;
+		try {
+			base = m.card.before ? await this.plugin.store.getContent(m.card.before) : null;
+		} catch {
+			base = null;
 		}
+		const sel = this.findSelection(m.card.key);
+		const lastText = await this.plugin.store.getContent(last).catch(() => null);
+		if (!m.exact || m.text === lastText) {
+			// it's a saved version: just show it like any other
+			this.instance = null;
+			if (sel) this.select(sel);
+			return;
+		}
+		if (sel) this.select(sel, { render: false });
+		this.instance = {
+			text: m.text,
+			time: m.time,
+			exact: true,
+			base,
+			fork: owner ? { time: owner.time, hash: owner.hash } : null,
+			cardKey: m.card.key,
+		};
+		this.restoreBtn.removeClass("is-hidden");
+		void this.renderContent(true, true);
 	}
 
 	// ─────────────────────────── content ───────────────────────────
 
 	private setMode(mode: ViewMode): void {
-		if (this.mode === mode && !this.passage) return;
-		this.passage = null;
+		if (this.mode === mode) return;
 		this.mode = mode;
 		void this.renderContent(true, true);
 	}
 
+	/** what you're looking at ("Today at 9:15 AM · 141 words"), shown above the text */
+	private info = "";
+
 	private setCaption(text: string | null, tone: "muted" | "warn" = "muted"): void {
 		this.captionEl.empty();
-		this.captionEl.className = "vh-caption";
-		if (!text) return;
-		this.captionEl.addClass("is-visible", `is-${tone}`);
-		this.captionEl.setText(text);
+		this.captionEl.className = "vh-caption is-visible";
+		if (tone === "warn") this.captionEl.addClass("is-warn");
+		if (this.info) this.captionEl.createSpan({ cls: "vh-caption-info", text: this.info });
+		if (text) this.captionEl.createSpan({ cls: "vh-caption-note", text });
 	}
 
 	private showEmpty(title: string, text: string, offerSave: boolean): void {
 		this.contentEl.addClass("is-empty");
 		this.emptyEl.empty();
 		this.listEl.empty();
-		this.subtitleEl.empty();
 		const box = this.emptyEl.createDiv({ cls: "vh-empty-box" });
 		setIcon(box.createDiv({ cls: "vh-empty-icon" }), "history");
 		box.createDiv({ cls: "vh-empty-title", text: title });
@@ -1032,12 +954,22 @@ export class HistoryView extends ItemView {
 		const v = this.versions[sel.pos];
 		if (!v) return;
 		const store = this.plugin.store;
+		const inst = this.instance;
 		for (const [mode, btn] of this.modeButtons) btn.toggleClass("is-active", mode === this.mode);
 		const prevScroll = this.scrollerEl.scrollTop;
+		const multi = (this.history?.devices.length ?? 0) > 1;
+		if (inst) {
+			this.info = `${inst.exact ? "Exact moment, between saves" : "Saved version"} · ${whenLabel(inst.time).replace(/ at .*/, "")} at ${timeLabel(inst.time, true)}`;
+		} else {
+			const bits = [v.isLatest && this.noteFile() ? "Current version" : whenLabel(v.time), plural(v.words, "word")];
+			if (v.name) bits.unshift(`“${v.name}”`);
+			if (multi && v.device !== this.plugin.deviceId) bits.push(v.deviceName);
+			this.info = bits.join(" · ");
+		}
 
 		let text: string;
 		try {
-			text = await store.getContent(v);
+			text = inst ? inst.text : await store.getContent(v);
 		} catch {
 			if (token !== this.renderToken) return;
 			this.plain("", "This version was damaged on disk and can't be shown. Other versions are fine.", "warn");
@@ -1055,6 +987,7 @@ export class HistoryView extends ItemView {
 			this.setNav([]);
 			this.setStats(null);
 			this.setCaption(null);
+			this.captionEl.addClass("is-preview");
 			this.docEl.addClass("vh-preview", "markdown-rendered");
 			const comp = new Component();
 			comp.load();
@@ -1067,10 +1000,18 @@ export class HistoryView extends ItemView {
 		let oldT: string;
 		let newT: string;
 		let revertable = false;
-		if (this.mode === "changes") {
+		if (this.mode === "changes" && inst) {
+			if (inst.base === null) {
+				this.plain(text, null);
+				return;
+			}
+			oldT = inst.base;
+			newT = text;
+			this.setCaption("changes since the moment before this session");
+		} else if (this.mode === "changes") {
 			const base = sel.basePos >= 0 ? this.versions[sel.basePos] : null;
 			if (!base) {
-				this.plain(text, "First saved version");
+				this.plain(text, "first saved version");
 				return;
 			}
 			try {
@@ -1087,7 +1028,7 @@ export class HistoryView extends ItemView {
 				const b = timeLabel(item.end);
 				this.setCaption(`${plural(item.versions.length, "save")}, ${a === b ? a : `${a} – ${b}`}`);
 			} else if (v.source === "restore" && v.parent !== v.pos - 1) {
-				this.setCaption(`Restored from ${whenLabel(this.versions[v.parent].time)} — the versions after it are kept as a branch`);
+				this.setCaption(`restored from ${whenLabel(this.versions[v.parent].time)}; the versions after it are kept as a branch`);
 			} else {
 				this.setCaption(null);
 			}
@@ -1101,10 +1042,10 @@ export class HistoryView extends ItemView {
 			oldT = text;
 			newT = cur;
 			revertable = true;
-			this.setCaption(cur === text ? null : "Click a change to undo just that part");
+			this.setCaption(cur === text ? null : "click a change to undo just that part");
 		}
 		if (oldT === newT) {
-			this.plain(newT, this.mode === "current" ? "Same as the current note" : "No changes in this version");
+			this.plain(newT, this.mode === "current" ? "same as the current note" : "no changes in this version");
 			return;
 		}
 		const pieces = diffTexts(oldT, newT);
@@ -1128,6 +1069,12 @@ export class HistoryView extends ItemView {
 		if (revertable && this.noteFile()) {
 			const title = hunk.del && hunk.ins ? "Undo this change" : hunk.del ? "Put this back" : "Remove this";
 			menu.addItem((i) => i.setTitle(title).setIcon("undo-2").onClick(() => void this.revertChange(hunk.index)));
+		} else if (hunk.del.trim() && this.noteFile() && this.sel && this.sel.basePos >= 0 && !this.instance) {
+			// deleted here: put it back into the note as it is now, where it used to be
+			const sel = this.sel;
+			menu.addItem((i) =>
+				i.setTitle("Put back into the note").setIcon("undo-2").onClick(() => void this.putBack({ fromPos: sel.basePos, atPos: sel.pos, text: hunk.del.trim() }))
+			);
 		}
 		if (hunk.del.trim()) menu.addItem((i) => i.setTitle("Copy removed text").setIcon("copy").onClick(() => void this.copy(hunk.del)));
 		if (hunk.ins.trim()) menu.addItem((i) => i.setTitle("Copy added text").setIcon("copy").onClick(() => void this.copy(hunk.ins)));
@@ -1156,6 +1103,29 @@ export class HistoryView extends ItemView {
 		const v = this.sel ? this.versions[this.sel.pos] : null;
 		const path = this.notePath;
 		if (!v || !path) return;
+		const inst = this.instance;
+		if (inst) {
+			const label = `Restored the moment from ${whenLabel(inst.time).replace(/ at .*/, "")} at ${timeLabel(inst.time, true)}`;
+			try {
+				if (!this.noteFile()) {
+					await this.plugin.tracker.recreate(path, inst.text, label, inst.fork);
+				} else {
+					const res = await this.plugin.tracker.restoreContent(path, inst.text, label, inst.fork);
+					if (!res.changed) {
+						new Notice("The note already matches this moment.");
+						return;
+					}
+					undoNotice(`${label}.`, () => this.plugin.tracker.restoreContent(path, res.before, "Undid a restore", res.beforeRef));
+				}
+				this.instance = null;
+				this.followLatest = true;
+				this.sel = null;
+				await this.reload();
+			} catch (e) {
+				new Notice(`Couldn't restore: ${e instanceof Error ? e.message : e}`);
+			}
+			return;
+		}
 		let text: string;
 		try {
 			text = await this.plugin.store.getContent(v);

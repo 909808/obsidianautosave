@@ -46,7 +46,7 @@ export class VHSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName("Record typing")
-			.setDesc("Keep a key-by-key record of how each version was written, so Time Travel can play it back. Stored with your history; about 1–2 KB per minute of typing.")
+			.setDesc("Keep a key-by-key record of how each version was written, so you can play it back in Lanes. Stored with your history; about 1–2 KB per minute of typing.")
 			.addToggle((t) =>
 				t.setValue(s.recordTyping).onChange(async (v) => {
 					s.recordTyping = v;
@@ -56,8 +56,8 @@ export class VHSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
-			.setName("Playback in Time Travel")
-			.setDesc("Only plays in Time Travel. The regular history view never moves.")
+			.setName("Playback")
+			.setDesc("Plays when you zoom into a moment in Lanes. The list view never moves.")
 			.addDropdown((d) =>
 				d
 					.addOptions({ loop: "Play and loop", once: "Play once", off: "Don't play automatically" })
