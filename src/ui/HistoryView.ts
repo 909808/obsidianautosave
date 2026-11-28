@@ -4,8 +4,7 @@ import type { ViewMode } from "../settings";
 import type { NoteHistory } from "../core/store";
 import { DayGroup, SessionItem, TimelineItem, TimelineVersion, buildTimeline, buildVersions } from "../core/timeline";
 import { Hunk, Piece, diffStats, diffTexts, newText, revertHunk } from "../core/textdiff";
-import { scanRemovedPassages } from "../core/removed";
-import { anchorOf, injectCuts, PlacedCut, probeOf } from "../core/cuts";
+import { Trace, buildTrace, countCutWords, countCuts, hunkOffsets, mapOffset } from "../core/trace";
 import { queryPattern, searchHistory, SearchHit } from "../core/search";
 import { clipHash } from "../core/activity";
 import { renderDiff } from "./diffRender";
@@ -23,16 +22,6 @@ export interface HistoryState {
 	query?: string;
 	/** select this version (id) */
 	version?: string;
-}
-
-/** A passage you wrote and later cut, that isn't in the note now. */
-interface Cut {
-	key: string;
-	/** version that held its fullest form (-1: never saved) */
-	fromPos: number;
-	/** version in which it was gone */
-	atPos: number;
-	text: string;
 }
 
 interface Selection {
@@ -65,9 +54,10 @@ export class HistoryView extends ItemView {
 	private changeEls: HTMLElement[] = [];
 	private focusedChange = -1;
 	private preview: Component | null = null;
-	private cuts: Cut[] = [];
-	/** cuts added into the diff on screen (made inside the selected versions, so the diff alone wouldn't show them) */
-	private injected: Cut[] = [];
+	/** number of cuts per list row ("2 cuts"), worked out in the background; key: first…last version */
+	private cutCounts = new Map<string, number>();
+	/** what's on screen in Changes: the text it ends with (to place put-backs) */
+	private shownText = "";
 	/** after the next render, scroll to the first cut */
 	private revealCuts = false;
 	private scanToken = 0;
@@ -137,7 +127,7 @@ export class HistoryView extends ItemView {
 			this.sel = null;
 			this.followLatest = true;
 			this.expanded.clear();
-			this.cuts = [];
+			this.cutCounts.clear();
 			this.updateTabTitle();
 			await this.reload();
 		} else if (typeof st.query === "string" || this.pendingVersion) {
@@ -293,89 +283,87 @@ export class HistoryView extends ItemView {
 		if (this.query.trim().length >= 2) await this.runSearch();
 		else this.renderList();
 		this.restoreSelection();
-		void this.scanCuts();
+		void this.countAllCuts();
 	}
 
-	/** Find passages you wrote and later cut (not typos), so they can be seen where they were and put back. */
-	private async scanCuts(): Promise<void> {
-		const token = ++this.scanToken;
+	/** The trace of a stretch of versions: its text as it ended, with everything deleted along the way kept in place. */
+	private async traceOf(versions: TimelineVersion[]): Promise<Trace | null> {
 		const store = this.plugin.store;
-		const latest = this.versions[this.versions.length - 1];
-		if (!latest) return;
-		let finalText: string;
-		try {
-			finalText = (await this.plugin.readNote(this.notePath ?? "")) ?? (await store.getContent(latest));
-		} catch {
-			return;
-		}
-		const found = await scanRemovedPassages(
-			this.versions.filter((v) => !v.damaged).map((v) => ({ pos: v.pos, parent: v.parent, hasTyping: !!v.typing })),
-			(p) => store.getContent(this.versions[p]),
-			(p) => store.getTyping(this.versions[p]),
-			{
-				finalText,
-				pause: async () => {
-					await new Promise((r) => window.setTimeout(r, 0));
-					return token === this.scanToken;
-				},
+		const first = versions[0];
+		if (!first) return null;
+		const before = this.versions[first.pos - 1];
+		let base = "";
+		if (before) {
+			try {
+				base = await store.getContent(before);
+			} catch {
+				return null;
 			}
+		}
+		return buildTrace(
+			base,
+			versions.map((v) => ({
+				text: async () => {
+					try {
+						return await store.getContent(v);
+					} catch {
+						return null;
+					}
+				},
+				typing: () => (v.typing ? store.getTyping(v) : Promise.resolve(null)),
+			}))
 		);
-		if (token !== this.scanToken) return;
-		const out: Cut[] = found.map((f) => ({ key: `${this.versions[f.atPos].id}#${f.text.slice(0, 32)}`, fromPos: f.fromPos, atPos: f.atPos, text: f.text }));
-		const changed = out.map((x) => x.key).join() !== this.cuts.map((x) => x.key).join();
-		this.cuts = out;
-		if (!changed) return;
-		if (!this.hits) {
+	}
+
+	private cutKey(versions: TimelineVersion[]): string {
+		return `${versions[0]?.id}…${versions[versions.length - 1]?.id}`;
+	}
+
+	/** Count the cuts in every row of the list, in the background (finished rows are remembered). */
+	private async countAllCuts(): Promise<void> {
+		const token = ++this.scanToken;
+		const rows: TimelineVersion[][] = [];
+		for (const item of this.items()) {
+			const vs = item.kind === "named" ? [item.version] : item.versions;
+			rows.push(vs);
+			if (item.kind === "session" && this.expanded.has(item.key)) for (const v of vs) rows.push([v]);
+		}
+		let changed = false;
+		for (const vs of rows) {
+			const key = this.cutKey(vs);
+			if (this.cutCounts.has(key)) continue;
+			await new Promise((r) => window.setTimeout(r, 0));
+			if (token !== this.scanToken) return;
+			const t = await this.traceOf(vs);
+			if (token !== this.scanToken) return;
+			const n = t ? countCuts(t.pieces()) : 0;
+			this.cutCounts.set(key, n);
+			if (n) changed = true;
+		}
+		if (changed && !this.hits) {
 			this.renderList();
 			this.markSelected();
 		}
-		if (this.mode === "changes") void this.renderContent(false);
 	}
 
-	/** Put a cut passage back where it was, keeping everything written since. */
-	private async putBack(r: { fromPos: number; text: string }): Promise<void> {
+	/**
+	 * Put deleted text back where it was in the note as it is now. `at` is its
+	 * place in the text on screen; `replacing` is text that took its place
+	 * there, which goes (undoing that change) if it's still there.
+	 */
+	private async putBack(text: string, at: number, replacing = ""): Promise<void> {
 		const path = this.notePath;
-		if (!path || !this.noteFile()) return;
-		this.plugin.activity?.emit("putback", { p: path, v: this.versions[r.fromPos]?.id ?? null, len: r.text.length, h: clipHash(r.text) });
+		if (!path || !this.noteFile() || !text) return;
 		try {
 			const cur = await this.plugin.readNote(path);
 			if (cur === null) return;
-			if (cur.includes(r.text)) {
-				new Notice("That's already in the note.");
-				return;
-			}
-			if (r.fromPos < 0) {
-				// never saved in place: add it as its own paragraph at the end
-				const next = cur.replace(/\s*$/, "") + "\n\n" + r.text + "\n";
-				const prev = await this.plugin.tracker.applyEdit(path, cur, next, "Put back a cut passage");
-				undoNotice("Added to the end of the note.", () => this.plugin.tracker.restoreContent(path, prev, "Took a passage out again"));
-				await this.reload();
-				return;
-			}
-			const before = await this.plugin.store.getContent(this.versions[r.fromPos]);
-			const pieces = diffTexts(before, cur);
-			const probe = r.text.slice(0, 40);
-			let idx = -1;
-			let h = -1;
-			let inHunk = false;
-			for (const p of pieces) {
-				if (p.type === "eq") {
-					inHunk = false;
-					continue;
-				}
-				if (!inHunk) {
-					inHunk = true;
-					h++;
-				}
-				if (p.type === "del" && p.text.includes(probe)) idx = h;
-			}
-			if (idx < 0) {
-				await navigator.clipboard.writeText(r.text);
-				new Notice("Couldn't find where it went, so it was copied instead.");
-				return;
-			}
-			const prev = await this.plugin.tracker.applyEdit(path, cur, revertHunk(pieces, idx), "Put back a cut passage");
-			undoNotice("Put back.", () => this.plugin.tracker.restoreContent(path, prev, "Took a passage out again"));
+			const pos = Math.max(0, Math.min(cur.length, mapOffset(this.shownText, cur, at)));
+			let next: string;
+			if (replacing && cur.slice(pos, pos + replacing.length) === replacing) next = cur.slice(0, pos) + text + cur.slice(pos + replacing.length);
+			else next = cur.slice(0, pos) + text + cur.slice(pos);
+			const prev = await this.plugin.tracker.applyEdit(path, cur, next, "Put back deleted text");
+			this.plugin.activity?.emit("putback", { p: path, v: this.sel ? this.versions[this.sel.pos]?.id : null, len: text.length, h: clipHash(text) });
+			undoNotice("Put back.", () => this.plugin.tracker.restoreContent(path, prev, "Took it out again"));
 			await this.reload();
 		} catch (e) {
 			new Notice(e instanceof Error ? e.message : String(e));
@@ -508,17 +496,11 @@ export class HistoryView extends ItemView {
 		return `Restored from ${moment0(t) === moment0(v.time) ? timeLabel(t) : whenLabel(t)}`;
 	}
 
-	/** Cuts made in these versions: passages written, then cut, that aren't in the note now. */
-	private cutsIn(positions: number[]): Cut[] {
-		const set = new Set(positions);
-		return this.cuts.filter((r) => set.has(r.atPos));
-	}
-
 	/** "2 cuts", clickable: shows them where they were. */
-	private cutsLink(meta: HTMLElement, positions: number[], sel: Selection): void {
-		const n = this.cutsIn(positions).length;
+	private cutsLink(meta: HTMLElement, versions: TimelineVersion[], sel: Selection): void {
+		const n = this.cutCounts.get(this.cutKey(versions)) ?? 0;
 		if (!n) return;
-		const link = meta.createSpan({ cls: "vh-cuts-link", text: `${n} ${n === 1 ? "cut" : "cuts"}`, attr: { role: "button", "aria-label": "Show what was cut, where it was" } });
+		const link = meta.createSpan({ cls: "vh-cuts-link", text: `${n} ${n === 1 ? "cut" : "cuts"}`, attr: { role: "button", "aria-label": "Show what was deleted, where it was" } });
 		link.addEventListener("click", (e) => {
 			e.stopPropagation();
 			this.mode = "changes";
@@ -585,7 +567,7 @@ export class HistoryView extends ItemView {
 			if (opts.multi && v.device !== this.plugin.deviceId && v.source !== "external") bits.push(v.deviceName);
 		}
 		meta.setText(bits.join(" · "));
-		this.cutsLink(meta, [v.pos], { pos: v.pos, basePos: v.pos - 1, key });
+		this.cutsLink(meta, [v], { pos: v.pos, basePos: v.pos - 1, key });
 		row.addEventListener("click", () => this.select({ pos: v.pos, basePos: v.pos - 1, key }));
 		row.addEventListener("contextmenu", (e) => this.versionMenu(e, v));
 	}
@@ -603,6 +585,7 @@ export class HistoryView extends ItemView {
 			else this.expanded.add(s.key);
 			this.renderList();
 			this.markSelected();
+			if (!open) void this.countAllCuts();
 		});
 		const text = row.createDiv({ cls: "vh-item-text" });
 		const a = timeLabel(s.start);
@@ -614,11 +597,7 @@ export class HistoryView extends ItemView {
 		bits.push(plural(s.versions.length, "save"));
 		if (multi && last.device !== this.plugin.deviceId) bits.push(last.deviceName);
 		const meta = text.createDiv({ cls: "vh-item-meta", text: bits.join(" · ") });
-		this.cutsLink(
-			meta,
-			s.versions.map((v) => v.pos),
-			this.itemSelection(s)
-		);
+		this.cutsLink(meta, s.versions, this.itemSelection(s));
 		row.addEventListener("click", () => this.select(this.itemSelection(s)));
 		row.addEventListener("contextmenu", (e) => this.versionMenu(e, last));
 		if (open) {
@@ -935,30 +914,6 @@ export class HistoryView extends ItemView {
 		return [this.versions[sel.pos]].filter(Boolean);
 	}
 
-	/**
-	 * Cuts made within these versions that a plain before → after diff can't
-	 * show (written and cut in the same stretch), placed where they were.
-	 */
-	private async placeCuts(versions: TimelineVersion[], baseText: string, finalText: string): Promise<{ cuts: Cut[]; placed: PlacedCut[] }> {
-		const cuts: Cut[] = [];
-		const placed: PlacedCut[] = [];
-		for (const c of this.cutsIn(versions.map((v) => v.pos))) {
-			const probe = probeOf(c.text);
-			if (!probe || baseText.includes(probe) || finalText.includes(probe)) continue;
-			let at: number | null = null;
-			if (c.fromPos >= 0) {
-				try {
-					at = anchorOf(await this.plugin.store.getContent(this.versions[c.fromPos]), finalText, c.text);
-				} catch {
-					at = null;
-				}
-			}
-			cuts.push(c);
-			placed.push({ text: c.text, at });
-		}
-		return { cuts, placed };
-	}
-
 	private async renderContent(scrollToFirst = true, animate = false): Promise<void> {
 		const token = ++this.renderToken;
 		await this.draw(token, scrollToFirst, animate);
@@ -1007,24 +962,20 @@ export class HistoryView extends ItemView {
 			return;
 		}
 
-		let oldT: string;
-		let newT: string;
+		let pieces: Piece[];
 		let revertable = false;
 		if (this.mode === "changes") {
-			const base = sel.basePos >= 0 ? this.versions[sel.basePos] : null;
-			if (!base) {
-				this.plain(text, null);
-				return;
-			}
-			try {
-				oldT = await store.getContent(base);
-			} catch {
-				if (token !== this.renderToken) return;
+			// everything that happened in this stretch, save by save: what's there now, and everything deleted along the way, where it was
+			const versions = this.selVersions(sel);
+			const trace = await this.traceOf(versions);
+			if (token !== this.renderToken) return;
+			if (!trace) {
 				this.plain(text, "The version before this one is damaged, so changes can't be shown.", "warn");
 				return;
 			}
-			newT = text;
-			this.setCaption(null);
+			pieces = trace.pieces();
+			// the very first version has nothing before it: show its text plainly (but keep what was deleted)
+			if (versions[0]?.pos === 0) pieces = pieces.map((p) => (p.type === "ins" ? { type: "eq", text: p.text } : p));
 		} else {
 			const cur = await this.plugin.readNote(path);
 			if (token !== this.renderToken) return;
@@ -1032,30 +983,21 @@ export class HistoryView extends ItemView {
 				this.plain(text, "This note was deleted. Restore brings it back.", "warn");
 				return;
 			}
-			oldT = text;
-			newT = cur;
+			pieces = diffTexts(text, cur);
 			revertable = true;
-			this.setCaption(null);
 		}
-		// cuts made inside this stretch (written and cut before it ended) go where they were
-		const extra = this.mode === "changes" ? await this.placeCuts(this.selVersions(sel), oldT, newT) : { cuts: [], placed: [] };
-		if (token !== this.renderToken) return;
-		if (oldT === newT && !extra.cuts.length) {
-			this.injected = [];
-			this.plain(newT, null);
+		this.setCaption(null);
+		if (!pieces.some((p) => p.type !== "eq")) {
+			this.plain(newText(pieces), null);
 			return;
 		}
-		const base = diffTexts(oldT, newT);
-		const pieces = injectCuts(base, extra.placed);
-		if (token !== this.renderToken) return;
 		this.resetDoc();
 		this.pieces = pieces;
-		this.injected = extra.cuts;
-		this.setStats(base);
+		this.shownText = newText(pieces);
+		this.setStats(pieces);
 		const els = renderDiff(this.docEl, pieces, { collapse: this.collapse, onChangeClick: (e, h) => this.onChangeClick(e, h, revertable) });
 		this.setNav(els);
-		const cutProbes = this.cutsIn(this.selVersions(sel).map((x) => x.pos)).map((c) => probeOf(c.text));
-		const firstCut = this.revealCuts ? els.findIndex((el) => cutProbes.some((p) => p && el.textContent?.includes(p))) : -1;
+		const firstCut = this.revealCuts ? els.findIndex((el) => countCutWords(Array.from(el.querySelectorAll("del, .vh-del")).map((d) => d.textContent ?? "").join(" ")) >= 3) : -1;
 		this.revealCuts = false;
 		if (firstCut >= 0) {
 			this.focusChange(firstCut, false);
@@ -1073,18 +1015,15 @@ export class HistoryView extends ItemView {
 		if (revertable && this.noteFile()) {
 			const title = hunk.del && hunk.ins ? "Undo this change" : hunk.del ? "Put this back" : "Remove this";
 			menu.addItem((i) => i.setTitle(title).setIcon("undo-2").onClick(() => void this.revertChange(hunk.index)));
-		} else if (hunk.del.trim() && this.noteFile() && this.sel) {
-			// cut here: put it back into the note as it is now, where it used to be
-			const sel = this.sel;
-			const own = this.injected.find((c) => hunk.del.includes(probeOf(c.text)));
-			if (own || sel.basePos >= 0) {
-				menu.addItem((i) =>
-					i
-						.setTitle("Put back into the note")
-						.setIcon("undo-2")
-						.onClick(() => void this.putBack(own ?? { fromPos: sel.basePos, text: hunk.del.trim() }))
-				);
-			}
+		} else if (hunk.del && this.noteFile() && this.pieces) {
+			// deleted here: put it back into the note as it is now, where it was
+			const at = hunkOffsets(this.pieces)[hunk.index] ?? 0;
+			menu.addItem((i) =>
+				i
+					.setTitle(hunk.ins.trim() ? "Undo this change" : "Put back into the note")
+					.setIcon("undo-2")
+					.onClick(() => void this.putBack(hunk.del, at, hunk.ins))
+			);
 		}
 		const shown = this.sel ? this.versions[this.sel.pos] : undefined;
 		if (hunk.del.trim()) menu.addItem((i) => i.setTitle("Copy deleted text").setIcon("copy").onClick(() => void this.copy(hunk.del, shown)));

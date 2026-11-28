@@ -17,11 +17,15 @@ Open it from the clock button on a note, the status bar icon, or by right-clicki
 
 ## Cuts
 
-Delete freely. Anything you cut (six words or more) is kept where it was.
+Delete freely. Whatever you delete stays in the history, struck through where it was.
 
-- A session that cut something says so in red: *2 cuts*. Click it to jump to the cuts, struck through in place.
-- Click a cut to **put it back into the note**, or copy it.
-- This includes text you wrote and cut within the same session, even if it was never saved.
+- **Changes** shows everything deleted, wherever it was:
+  - a word, a sentence or a whole paragraph
+  - text that was there before the session
+  - text you wrote and deleted within the same session, even before it was ever saved
+- A save or session that cut three words or more says so in red: *2 cuts*. Click it to jump to the first one.
+- Click any deleted text to **put it back into the note** where it was (even if you've written more since), or to copy it.
+- Typos you fix as you go don't clutter it, and neither do half-typed words caught by a save.
 
 ![Cuts](docs/cuts-light.png)
 

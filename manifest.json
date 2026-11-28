@@ -1,7 +1,7 @@
 {
   "id": "autosave-version-history",
   "name": "AutoSave & Version History",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "minAppVersion": "1.5.7",
   "description": "Word-style AutoSave with version history. Every change is saved as you type; compare versions, restore without ever overwriting (old lines become branches), and travel back through time with live typing replay.",
   "author": "909808",
