@@ -47,7 +47,8 @@ export function buildGraph(tree: TimelineVersion[], sessionGapMs: number): Graph
 			!!v.name ||
 			!!last.name ||
 			standalone(v) ||
-			standalone(last) ||
+			// going back to a version and writing on is one dot: where you went back to, and what you wrote from there
+			(standalone(last) && last.source !== "restore") ||
 			v.device !== last.device ||
 			v.time - last.time > sessionGapMs ||
 			localDayKey(v.time) !== localDayKey(last.time);
@@ -69,4 +70,53 @@ export function buildGraph(tree: TimelineVersion[], sessionGapMs: number): Graph
 /** The dot holding version `pos`. */
 export function dotOfVersion(dots: GraphDot[], pos: number): number {
 	return dots.findIndex((d) => d.versions[0].pos <= pos && d.versions[d.versions.length - 1].pos >= pos && d.versions.some((v) => v.pos === pos));
+}
+
+export interface TreeLayout {
+	/** horizontal place of each dot, in columns (fractional for a parent between its children) */
+	x: number[];
+	/** depth of each dot: how many dots lie between it and the first one */
+	depth: number[];
+	/** children of each dot, oldest first */
+	children: number[][];
+	/** columns used */
+	width: number;
+	/** deepest depth */
+	height: number;
+}
+
+/**
+ * Lay the dots out as a tree: the first dot at the top, each dot's children
+ * spread out below it (oldest on the left), a dot with one child straight
+ * above it, a dot with several centred over them.
+ */
+export function layoutTree(dots: GraphDot[]): TreeLayout {
+	const n = dots.length;
+	const children: number[][] = dots.map(() => []);
+	const roots: number[] = [];
+	dots.forEach((d, i) => (d.parent >= 0 && d.parent < i ? children[d.parent].push(i) : roots.push(i)));
+	const x = new Array<number>(n).fill(0);
+	const depth = new Array<number>(n).fill(0);
+	let next = 0;
+	let height = 0;
+	// iterative depth-first walk (a long history is a deep tree)
+	for (const root of roots) {
+		const stack: { i: number; k: number }[] = [{ i: root, k: 0 }];
+		depth[root] = 0;
+		while (stack.length) {
+			const top = stack[stack.length - 1];
+			const kids = children[top.i];
+			if (top.k < kids.length) {
+				const c = kids[top.k++];
+				depth[c] = depth[top.i] + 1;
+				height = Math.max(height, depth[c]);
+				stack.push({ i: c, k: 0 });
+				continue;
+			}
+			stack.pop();
+			if (!kids.length) x[top.i] = next++;
+			else x[top.i] = (x[kids[0]] + x[kids[kids.length - 1]]) / 2;
+		}
+	}
+	return { x, depth, children, width: Math.max(1, next), height };
 }

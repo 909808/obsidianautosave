@@ -193,6 +193,7 @@ export class HistoryView extends ItemView {
 	}
 
 	async onClose(): Promise<void> {
+		this.graph?.destroy();
 		this.resizeObserver?.disconnect();
 		this.preview?.unload();
 		this.preview = null;
@@ -303,12 +304,16 @@ export class HistoryView extends ItemView {
 		if (this.graph?.isOpen) this.drawGraph();
 	}
 
-	/** The trace of a stretch of versions: its text as it ended, with everything deleted along the way kept in place. */
-	private async traceOf(versions: TimelineVersion[]): Promise<Trace | null> {
+	/**
+	 * The trace of a stretch of versions: its text as it ended, with everything
+	 * deleted along the way kept in place. It starts from the version before it
+	 * in time, or (`fromTree`) from the one it grew from on the tree.
+	 */
+	private async traceOf(versions: TimelineVersion[], fromTree = false): Promise<Trace | null> {
 		const store = this.plugin.store;
 		const first = versions[0];
 		if (!first) return null;
-		const before = this.versions[first.pos - 1];
+		const before = fromTree ? this.tree[this.tree[first.pos]?.parent ?? -1] : this.versions[first.pos - 1];
 		let base = "";
 		if (before) {
 			try {
@@ -710,8 +715,7 @@ export class HistoryView extends ItemView {
 				close: () => this.closeGraph(),
 			});
 		}
-		this.drawGraph();
-		this.graph.show(this.selectedDot());
+		this.graph.show(this.dots(), this.selectedDot());
 		this.contentEl.addClass("is-graph");
 		if (this.graphBtn) {
 			setIcon(this.graphBtn, "file-text");
@@ -758,9 +762,12 @@ export class HistoryView extends ItemView {
 		const a = timeLabel(first.time);
 		const b = timeLabel(last.time);
 		const before = first.parent >= 0 ? this.tree[first.parent] : null;
-		let meta: string;
-		if (first.source === "restore" && first.forkOf) meta = `restored from ${moment0(first.forkOf.time) === moment0(first.time) ? timeLabel(first.forkOf.time) : whenLabel(first.forkOf.time)}`;
-		else meta = this.wordText(before ? last.words - before.words : null, last.words).toLowerCase();
+		const words = this.wordText(before ? last.words - before.words : null, last.words).toLowerCase();
+		let meta = words;
+		if (first.source === "restore" && first.forkOf) {
+			const from = `went back to ${moment0(first.forkOf.time) === moment0(first.time) ? timeLabel(first.forkOf.time) : whenLabel(first.forkOf.time)}`;
+			meta = d.versions.length > 1 ? `${from} · ${words}` : from;
+		}
 		return { day: dayLabel(localDay(first.time)), time: a === b ? a : `${a} – ${b}`, meta, name: last.name };
 	}
 
@@ -1096,7 +1103,8 @@ export class HistoryView extends ItemView {
 		if (this.mode === "changes") {
 			// everything that happened in this stretch, save by save: what's there now, and everything deleted along the way, where it was
 			const versions = this.selVersions(sel);
-			const trace = await this.traceOf(versions);
+			// a dot opened from the tree shows what was written on that branch, from where it grew
+			const trace = await this.traceOf(versions, sel.key.startsWith("g:"));
 			if (token !== this.renderToken) return;
 			if (!trace) {
 				this.plain(text, "The version before this one is damaged, so changes can't be shown.", "warn");

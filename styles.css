@@ -767,6 +767,10 @@
 	position: absolute;
 	inset: 0;
 	overflow: auto;
+	cursor: grab;
+}
+.vh-graph.is-panning .vh-graph-scroll {
+	cursor: grabbing;
 }
 .vh-graph-canvas {
 	position: relative;
@@ -776,25 +780,33 @@
 	position: absolute;
 	left: 0;
 	top: 0;
-	pointer-events: none;
 	overflow: visible;
+	pointer-events: none;
 }
 .vh-graph-edge {
-	fill: none;
-	stroke: rgba(var(--vh-ink-rgb), 0.22);
-	stroke-width: 2px;
+	stroke: rgba(var(--vh-ink-rgb), 0.24);
+	stroke-width: 1.5px;
 	stroke-linecap: round;
 }
 .vh-graph-edge.is-line {
-	stroke: rgba(var(--vh-accent-rgb), 0.75);
+	stroke: rgb(var(--vh-accent-rgb));
+	stroke-width: 2.5px;
+}
+.vh-graph-edge.is-looking {
+	stroke: rgba(var(--vh-accent-rgb), 0.5);
+	stroke-width: 2px;
+}
+.vh-graph-under {
+	fill: var(--background-primary);
 }
 .vh-graph-dot {
-	fill: rgba(var(--vh-ink-rgb), 0.35);
-	stroke: var(--background-primary);
-	stroke-width: 2px;
+	fill: rgba(var(--vh-ink-rgb), 0.38);
 }
 .vh-graph-dot.is-line {
 	fill: rgb(var(--vh-accent-rgb));
+}
+.vh-graph-dot.is-looking {
+	fill: rgba(var(--vh-accent-rgb), 0.55);
 }
 .vh-graph-dot.is-named {
 	fill: var(--background-primary);
@@ -808,6 +820,11 @@
 	stroke: rgba(var(--vh-accent-rgb), 0.35);
 	stroke-width: 4px;
 }
+.vh-graph-nowtext {
+	font-size: 11px;
+	font-weight: 600;
+	fill: rgb(var(--vh-accent-rgb));
+}
 .vh-graph-sel {
 	fill: none;
 	stroke: rgb(var(--vh-accent-rgb));
@@ -815,66 +832,45 @@
 }
 .vh-graph-focus {
 	fill: none;
-	stroke: rgba(var(--vh-ink-rgb), 0.35);
+	stroke: rgba(var(--vh-ink-rgb), 0.45);
 	stroke-width: 1.5px;
 	stroke-dasharray: 3 3;
 }
-.vh-graph-row {
-	position: absolute;
-	left: 0;
-	right: 0;
-	height: 34px;
-	display: flex;
-	align-items: center;
-	border-radius: 6px;
+.vh-graph-hits circle {
+	fill: transparent;
+	pointer-events: all;
 	cursor: pointer;
 }
-.vh-graph-row:hover,
-.vh-graph-row.is-focus {
-	background: rgba(var(--vh-ink-rgb), 0.035);
-}
-.vh-graph-row.is-selected {
-	background: rgba(var(--vh-accent-rgb), 0.1);
-}
-.vh-graph-row.is-day {
-	border-top: 1px solid var(--vh-hair);
-	border-top-left-radius: 0;
-	border-top-right-radius: 0;
-}
-.vh-graph-day {
+/* what the dot under the pointer is */
+.vh-graph-info {
 	position: absolute;
-	left: 12px;
-	width: 86px;
-	font-size: var(--font-ui-smaller);
-	font-weight: 600;
-	color: var(--text-faint);
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-.vh-graph-label {
-	position: absolute;
-	left: var(--vh-label-x);
-	right: 8px;
+	left: 16px;
+	top: 12px;
+	z-index: 1;
 	display: flex;
 	align-items: baseline;
 	gap: 8px;
+	max-width: calc(100% - 32px);
+	padding: 6px 12px;
+	border-radius: 8px;
+	background: var(--background-primary);
+	border: 1px solid var(--vh-hair);
 	white-space: nowrap;
 	overflow: hidden;
 	font-size: var(--font-ui-small);
-	color: var(--text-muted);
-	font-variant-numeric: tabular-nums;
-}
-.vh-graph-row.is-line .vh-graph-label {
 	color: var(--text-normal);
+	font-variant-numeric: tabular-nums;
+	pointer-events: none;
+}
+.vh-graph-info:empty {
+	display: none;
 }
 .vh-graph-name {
 	font-weight: 600;
-	color: var(--text-normal);
 }
 .vh-graph-meta {
 	font-size: var(--font-ui-smaller);
-	color: var(--text-faint);
+	color: var(--text-muted);
 }
 .vh-graph-now {
 	padding: 0 6px;

@@ -17,15 +17,17 @@ Open it from the clock button on a note, the status bar icon, or by right-clicki
 
 ## Version tree
 
-The **branch button** in the tab header (or `G`) swaps the history for its tree: dots and lines, oldest at the top.
+The **branch button** in the tab header (or `G`) swaps the history for its tree: dots and lines, the first version at the top.
 
-- **Each dot** is a stretch of writing. Each line hangs off the dot it grew from.
-- **The line you're on** (from the first version to now) runs straight down in your accent color. Lines you left are grey, off to the side.
-- **It opens at the version you're looking at,** ringed.
-- **Click a dot** (or its row) to open its text. Press the button again and the tree is right where you left it.
-- **Getting around:** ↑/↓ move between dots, ←/→ jump between lines, `Enter` opens one. Right-click a dot to restore it.
+- **Each dot** is a stretch of writing. Every time you went back to a version and wrote on, the tree splits there, and branches split again.
+- **The branch you're on** (from the first version to now) is lit in your accent color. When you look at a dot on another branch, that branch lights up softly. Everything else stays grey.
+- **It opens at the version you're looking at,** ringed. Hover a dot to see when it was and what changed.
+- **Click a dot** to open its text: what was written on that branch, from where it grew. Press the button again and the tree is right where you left it.
+- **Getting around:** drag or scroll to move, ↑/↓ go up and down a branch, ←/→ go across, and `Enter` opens a dot. Right-click a dot to restore it.
 
 ![Version tree](docs/tree-light.png)
+
+![Looking at another branch](docs/tree-dark.png)
 
 ## Cuts
 
