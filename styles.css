@@ -620,8 +620,9 @@
 
 /* ───────── status bar ───────── */
 
-/* just the icon, always the same size, so nothing beside it shifts */
+/* just the icon, always the same size, so nothing beside it shifts; a dot when there's something new */
 .vh-status {
+	position: relative;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -633,6 +634,7 @@
 	width: 12px;
 	height: 12px;
 	opacity: 0.8;
+	transition: transform 200ms ease;
 }
 .vh-status-icon svg {
 	width: 12px;
@@ -641,8 +643,13 @@
 .vh-status.is-state-error {
 	color: var(--text-error, var(--color-red));
 }
-.vh-status.is-state-off {
+.vh-status.is-state-off,
+.vh-status.is-state-idle {
 	opacity: 0.6;
+}
+.vh-status.is-open {
+	color: var(--text-normal);
+	opacity: 1;
 }
 .vh-status.is-state-pending .vh-status-icon svg,
 .vh-status.is-state-saving .vh-status-icon svg {
@@ -653,21 +660,186 @@
 		transform: rotate(360deg);
 	}
 }
+.vh-status-dot {
+	position: absolute;
+	top: 50%;
+	right: 1px;
+	width: 6px;
+	height: 6px;
+	margin-top: -8px;
+	border-radius: 50%;
+	background: var(--interactive-accent);
+	opacity: 0;
+	transform: scale(0.4);
+	transition: opacity 160ms ease, transform 160ms ease;
+}
+.vh-status-dot.is-on {
+	opacity: 1;
+	transform: scale(1);
+}
+.vh-status-dot.is-urgent {
+	background: var(--color-red);
+}
+/* something just happened: a soft blink instead of a pop-up */
+.vh-status.is-pulse .vh-status-icon {
+	animation: vh-pulse 1.1s ease;
+}
+@keyframes vh-pulse {
+	0%,
+	100% {
+		transform: scale(1);
+	}
+	30% {
+		transform: scale(1.35);
+	}
+}
 
-/* ───────── notices & modals ───────── */
+/* ───────── notification center ───────── */
 
-.vh-notice {
+.vh-center {
+	position: fixed;
+	z-index: var(--layer-menu, 65);
+	width: 340px;
+	max-width: calc(100vw - 16px);
+	max-height: min(460px, calc(100vh - 80px));
 	display: flex;
 	flex-direction: column;
+	border-radius: var(--radius-l, 12px);
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	box-shadow: var(--shadow-l, 0 12px 36px rgba(0, 0, 0, 0.22));
+	overflow: hidden;
+	font-size: var(--font-ui-small);
+	animation: vh-center-in 140ms ease;
+}
+@keyframes vh-center-in {
+	from {
+		opacity: 0;
+		transform: translateY(4px);
+	}
+}
+.vh-center-head {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 12px 12px 12px 14px;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+.vh-center-state {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.vh-center-state-icon {
+	flex: none;
+	display: inline-flex;
+	color: var(--text-muted);
+}
+.vh-center-state-icon svg {
+	width: 16px;
+	height: 16px;
+}
+.vh-center-state-text {
+	min-width: 0;
+	font-weight: 500;
+	color: var(--text-normal);
+}
+.vh-center-sub,
+.vh-center-meta {
+	font-size: var(--font-ui-smaller);
+	font-weight: 400;
+	color: var(--text-muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.vh-center-buttons {
+	flex: none;
+	display: flex;
 	gap: 6px;
 }
-.vh-notice-title {
-	font-weight: 600;
+.vh-center-buttons button,
+.vh-center-actions button {
+	height: 26px;
+	padding: 0 10px;
+	font-size: var(--font-ui-smaller);
 }
-.vh-notice button {
-	align-self: flex-start;
-	margin-top: 2px;
+.vh-center-list {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 4px;
 }
+.vh-center-empty {
+	padding: 22px 12px;
+	text-align: center;
+	color: var(--text-faint);
+}
+.vh-center-row {
+	display: flex;
+	gap: 10px;
+	padding: 8px 10px;
+	border-radius: var(--radius-m, 8px);
+}
+.vh-center-row:hover {
+	background: var(--background-modifier-hover);
+}
+.vh-center-icon {
+	flex: none;
+	display: inline-flex;
+	padding-top: 1px;
+	color: var(--text-faint);
+}
+.vh-center-icon svg {
+	width: 15px;
+	height: 15px;
+}
+.vh-center-row.is-done .vh-center-icon {
+	color: var(--interactive-accent);
+}
+.vh-center-row.is-warn .vh-center-icon {
+	color: var(--color-orange);
+}
+.vh-center-row.is-error .vh-center-icon {
+	color: var(--color-red);
+}
+.vh-center-body {
+	flex: 1;
+	min-width: 0;
+}
+.vh-center-title {
+	color: var(--text-normal);
+	line-height: 1.35;
+}
+.vh-center-actions {
+	display: flex;
+	gap: 6px;
+	margin-top: 6px;
+}
+.vh-center-foot {
+	flex: none;
+	display: flex;
+	justify-content: flex-end;
+	padding: 4px 8px 6px;
+	border-top: 1px solid var(--background-modifier-border);
+}
+.vh-center-foot button.vh-center-clear {
+	height: auto;
+	padding: 2px 6px;
+	background: none;
+	box-shadow: none;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+.vh-center-foot button.vh-center-clear:hover {
+	color: var(--text-normal);
+}
+
+/* ───────── modals ───────── */
+
 .vh-modal .vh-modal-desc {
 	margin-top: 0;
 	font-size: var(--font-ui-small);

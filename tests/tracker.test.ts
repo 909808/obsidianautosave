@@ -40,7 +40,8 @@ function setup() {
 	const app = { vault, workspace: { getLeavesOfType: () => [] } };
 	const fs = new MemFs();
 	const store = new HistoryStore(fs, { root: ".version-history", deviceId: "dev1", deviceName: "Desk" });
-	const plugin: any = { app, store, settings: { ...DEFAULT_SETTINGS }, openHistory: vi.fn() };
+	const center = { add: vi.fn(), error: vi.fn() };
+	const plugin: any = { app, store, settings: { ...DEFAULT_SETTINGS }, openHistory: vi.fn(), center };
 	const tracker = new Tracker(plugin);
 	plugin.tracker = tracker;
 	const write = (p: string, c: string) => {
@@ -110,7 +111,10 @@ describe("tracker", () => {
 		await t.tracker.capture("a.md");
 		t.write("a.md", "word ");
 		await t.tracker.capture("a.md");
-		expect(notices.some((n) => n.includes("was just removed"))).toBe(true);
+		// no pop-up: it lands in the notification center, with a way to review it
+		const center = (t as any).plugin?.center ?? (t.tracker as any).plugin.center;
+		expect(center.add).toHaveBeenCalledWith(expect.objectContaining({ kind: "warn", title: expect.stringContaining("was removed at once") }));
+		expect(notices.some((n) => n.includes("removed"))).toBe(false);
 		expect((await t.history("a.md"))[0]).toBe(long);
 		void f;
 	});

@@ -1,4 +1,4 @@
-import { Events, MarkdownView, Notice, TAbstractFile, TFile, TFolder } from "obsidian";
+import { Events, MarkdownView, TAbstractFile, TFile, TFolder } from "obsidian";
 import type VersionHistoryPlugin from "./main";
 import { hashText } from "./core/hash";
 import { lengthFromHash, VersionSource } from "./core/format";
@@ -236,9 +236,8 @@ export class Tracker extends Events {
 
 	private reportMoveError(oldPath: string, e: unknown): void {
 		console.error("[Version history] could not move history for", oldPath, e);
-		new Notice(
-			`Version history: couldn't move the history of “${oldPath}” after the rename. Nothing is lost — it's still in the history folder under the old name, and you can find it with “Recover deleted notes”.`,
-			12000
+		this.plugin.center.error(
+			`Couldn't move the history of “${oldPath}” after the rename. Nothing is lost: it's still in the history folder under the old name (Settings → Deleted notes).`
 		);
 	}
 
@@ -421,33 +420,24 @@ export class Tracker extends Events {
 	}
 
 	private checkDeletion(file: TFile, prevLength: number | null, newLength: number, source: VersionSource): void {
-		if (!this.settings.deletionGuard || prevLength === null || source === "restore") return;
+		// (it only ever lands quietly in the notification center, so it's always on)
+		if (prevLength === null || source === "restore") return;
 		const lost = prevLength - newLength;
 		if (lost <= 0) return;
 		const pct = Math.round((lost / prevLength) * 100);
-		const big = prevLength >= 300 && pct >= this.settings.deletionThreshold;
+		const big = prevLength >= 300 && pct >= 50;
 		const wiped = prevLength >= 30 && newLength === 0;
 		if (!big && !wiped) return;
 		const st = this.state(file.path);
 		if (Date.now() - st.lastWarning < 60_000) return;
 		st.lastWarning = Date.now();
 		const path = file.path;
-		const frag = createFragment((f) => {
-			const box = f.createDiv({ cls: "vh-notice" });
-			box.createDiv({
-				cls: "vh-notice-title",
-				text: wiped ? `“${file.basename}” is now empty` : `${pct}% of “${file.basename}” was just removed`,
-			});
-			box.createDiv({
-				cls: "vh-notice-body",
-				text:
-					(source === "external" ? "This came from outside the editor (sync or another app). " : "") +
-					"Don't worry — the text from before is safe in version history.",
-			});
-			const btn = box.createEl("button", { cls: "mod-cta", text: "Review changes" });
-			btn.addEventListener("click", () => void this.plugin.openHistory(path));
+		this.plugin.center.add({
+			kind: "warn",
+			title: wiped ? `“${file.basename}” is now empty` : `${pct}% of “${file.basename}” was removed at once`,
+			path,
+			actions: [{ label: "Review", run: () => this.plugin.openHistory(path) }],
 		});
-		new Notice(frag, 15000);
 	}
 
 	// ─────────────────────── restoring / editing ───────────────────────

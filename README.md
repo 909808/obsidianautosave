@@ -6,7 +6,7 @@ Word-style AutoSave for your notes. Everything you write is saved as you go, not
 
 ## Version history
 
-Open it from the clock button on a note, the status bar icon, or by right-clicking a note.
+Click the **status bar icon** (bottom right) and choose **History**, or run **Open version history for this note** from the command palette.
 
 - **The list** shows your saves by day, grouped into writing sessions. Click the arrow on a session to see each save.
 - **Changes** shows what changed: added text shaded, deleted text struck through.
@@ -14,6 +14,27 @@ Open it from the clock button on a note, the status bar icon, or by right-clicki
 - **Read** shows the version formatted.
 - **Restore** makes an old version your note again. Whatever you write next grows from there as a new branch, and the line you left stays in the tree. Your current text is saved first, so you can undo it.
 - **⋯ menu:** name a version, copy its text, hide unchanged text, show named versions only.
+
+## The status bar icon
+
+The icon at the bottom right shows that your note is saved. It never changes size, so nothing next to it shifts. Click it for the **notification center**:
+
+- **Where things stand:** saved, saving or not saved, for the note in front of you, with **History** and **Search** buttons.
+- **What happened:**
+  - restores, put-backs and undone changes, each with **Undo**
+  - big deletions, with **Review**
+  - saves and errors
+- **Nothing pops up** except errors. When there's something new, the icon gets a small dot instead (red for warnings and errors).
+
+**Three commands:** **Open version history for this note**, **Search history** and **Save a version now…**.
+
+**Settings** come in three groups:
+
+- **Saving:** AutoSave on/off, how often, file types, folders to skip, snapshot.
+- **What's recorded:** typing, activity, deleted notes, the history folder, space used.
+- **Display:** the status bar icon, plus the history button on notes, the sidebar icon and right-click menu items (all three off by default).
+
+The history view remembers whether you last used Changes, Compare or Read, and whether unchanged text was hidden.
 
 ## Version tree
 
@@ -65,7 +86,7 @@ Delete freely. Whatever you delete stays in the history, struck through where it
   - where each new note came from, including the line that linked to it
   - where pasted text was copied from
   - what you looked up in history and what you took back from it
-- **Draft markers:** **Mark: a new draft starts here** and **Mark: finished** in the command palette name the current version (*Draft 3*, *Finished*), so the record shows where each draft began and where you stopped.
+- **Named versions:** **Save a version now…** in the command palette saves the note as it is, with a name if you give one (*Draft 3*, *Finished*), so the record shows where each draft began and where you stopped.
 
 Nothing outside Obsidian is recorded, only notes AutoSave tracks are ever named, and images, PDFs and videos are never copied. Typing adds about 1–2 KB per minute and activity a few KB a day; both can be turned off in settings.
 
@@ -77,8 +98,8 @@ It all lives in a hidden folder in your vault, **`.version-history`**, as plain 
 - **No sync conflicts.** Each computer writes its own files.
 - **Damage is caught.** Every version carries a fingerprint of its exact text.
 - **Failed saves retry on their own.**
-- **Big deletions get a notice** with a button to review them, in case a slip or a sync wiped something. You can turn it off in settings (Display), along with the pop-ups after restoring, the sidebar icon, the status bar icon and the button on notes.
-- **Renames and moves are followed,** and deleted notes keep their history (**Recover deleted notes**).
+- **Big deletions are flagged** in the notification center, with a button to review them, in case a slip or a sync wiped something.
+- **Renames and moves are followed,** and deleted notes keep their history (Settings → **Deleted notes**).
 - **It only edits your notes when you ask,** and saves your current text first.
 
 ## Installing
@@ -87,7 +108,7 @@ It all lives in a hidden folder in your vault, **`.version-history`**, as plain 
 2. Put them in `<your vault>/.obsidian/plugins/autosave-version-history/`.
 3. In Obsidian, go to **Settings → Community plugins**, refresh the list, and enable **AutoSave & Version History**.
 
-To protect notes you haven't edited yet, run **Snapshot every note** once from the command palette.
+To protect notes you haven't edited yet, use **Snapshot every note** once in the plugin's settings.
 
 ## Keyboard
 

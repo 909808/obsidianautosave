@@ -5,9 +5,10 @@ import { Tracker } from "./tracker";
 import { HistoryState, HistoryView, VIEW_TYPE_HISTORY } from "./ui/HistoryView";
 import { SearchAllModal } from "./ui/SearchAllModal";
 import { ActivityTracker } from "./activity";
-import { DeletedNotesModal, TextPromptModal } from "./ui/modals";
+import { TextPromptModal } from "./ui/modals";
 import { VHSettingTab } from "./ui/SettingsTab";
 import { StatusBar } from "./ui/StatusBar";
+import { NotificationCenter } from "./ui/NotificationCenter";
 import { TypingCapture } from "./typingCapture";
 
 const LS_DEVICE_ID = "autosave-version-history:device-id";
@@ -18,6 +19,8 @@ export default class VersionHistoryPlugin extends Plugin {
 	store!: HistoryStore;
 	tracker!: Tracker;
 	statusBar: StatusBar | null = null;
+	/** everything the plugin has to tell you, in one place (the status bar icon opens it) */
+	center!: NotificationCenter;
 	typing: TypingCapture | null = null;
 	/** how you work, for a future model (see src/core/activity.ts) */
 	activity: ActivityTracker | null = null;
@@ -43,6 +46,7 @@ export default class VersionHistoryPlugin extends Plugin {
 		this.typing = new TypingCapture(this);
 		this.registerEditorExtension(this.typing.extension());
 
+		this.center = new NotificationCenter(this);
 		this.registerView(VIEW_TYPE_HISTORY, (leaf) => new HistoryView(leaf, this));
 		this.ribbonIcon = this.addRibbonIcon("history", "Version history", () => void this.openHistoryForActive());
 		this.refreshRibbonIcon();
@@ -54,6 +58,7 @@ export default class VersionHistoryPlugin extends Plugin {
 	}
 
 	onunload(): void {
+		this.center?.close();
 		void this.activity?.stop();
 		void this.tracker.flushAll();
 		for (const el of this.headerButtons.values()) el.remove();
@@ -89,7 +94,7 @@ export default class VersionHistoryPlugin extends Plugin {
 		);
 		this.registerEvent(
 			workspace.on("file-menu", (menu, file) => {
-				if (!(file instanceof TFile) || !tracker.isTracked(file)) return;
+				if (!this.settings.showMenuItems || !(file instanceof TFile) || !tracker.isTracked(file)) return;
 				menu.addItem((i) =>
 					i
 						.setTitle("Version history")
@@ -102,7 +107,7 @@ export default class VersionHistoryPlugin extends Plugin {
 		this.registerEvent(
 			workspace.on("editor-menu", (menu, _editor, info) => {
 				const file = info.file;
-				if (!file || !tracker.isTracked(file)) return;
+				if (!this.settings.showMenuItems || !file || !tracker.isTracked(file)) return;
 				menu.addItem((i) =>
 					i
 						.setTitle("Version history")
@@ -140,117 +145,56 @@ export default class VersionHistoryPlugin extends Plugin {
 			},
 		});
 
-		const mark = async (f: TFile, kind: "draft" | "finished") => {
-			try {
-				let name = "Finished";
-				if (kind === "draft") {
-					const h = await this.store.loadHistory(f.path).catch(() => null);
-					const n = (h?.versions ?? []).filter((v) => /^Draft \d+$/.test(v.name ?? "")).length;
-					name = `Draft ${n + 1}`;
-				}
-				const v = await this.tracker.saveNamed(f.path, name);
-				if (!v) return;
-				this.activity?.emit("mark", { p: f.path, kind, v: v.id, name });
-				new Notice(kind === "draft" ? `${name} starts here.` : "Marked as finished.");
-			} catch (e) {
-				new Notice(`Couldn't mark it: ${e instanceof Error ? e.message : e}`);
-			}
-		};
-
-		this.addCommand({
-			id: "mark-new-draft",
-			name: "Mark: a new draft starts here",
-			icon: "flag",
-			checkCallback: (checking) => {
-				const f = activeTracked();
-				if (!f) return false;
-				if (!checking) void mark(f, "draft");
-				return true;
-			},
-		});
-
-		this.addCommand({
-			id: "mark-finished",
-			name: "Mark: finished",
-			icon: "check-circle",
-			checkCallback: (checking) => {
-				const f = activeTracked();
-				if (!f) return false;
-				if (!checking) void mark(f, "finished");
-				return true;
-			},
-		});
-
 		this.addCommand({
 			id: "search-all-history",
-			name: "Search version history (all notes)",
+			name: "Search history",
 			icon: "search",
-			callback: () => new SearchAllModal(this.app, this).open(),
-		});
-
-		this.addCommand({
-			id: "name-current-version",
-			name: "Name the current version…",
-			icon: "bookmark-plus",
-			checkCallback: (checking) => {
-				const f = activeTracked();
-				if (!f) return false;
-				if (!checking) {
-					new TextPromptModal(this.app, {
-						title: "Name this version",
-						description: `Save “${f.basename}” as it is right now under a name, so it's easy to find later.`,
-						placeholder: "e.g. First draft",
-						cta: "Save version",
-						onSubmit: async (name) => {
-							try {
-								const v = await this.tracker.saveNamed(f.path, name || "Saved version");
-								if (v) new Notice(`Saved “${v.name}”.`);
-							} catch (e) {
-								new Notice(`Couldn't save the version: ${e instanceof Error ? e.message : e}`);
-							}
-						},
-					}).open();
-				}
-				return true;
-			},
+			callback: () => this.openSearch(),
 		});
 
 		this.addCommand({
 			id: "save-version-now",
-			name: "Save a version now",
+			name: "Save a version now…",
 			icon: "save",
 			checkCallback: (checking) => {
 				const f = activeTracked();
 				if (!f) return false;
 				if (!checking) {
-					void this.tracker.capture(f.path, { source: "manual" }).then((v) => {
-						new Notice(v ? "Version saved." : "Nothing changed since the last version.");
-					});
+					new TextPromptModal(this.app, {
+						title: "Save a version now",
+						description: "Give it a name to find it easily later, or leave it blank.",
+						placeholder: "Name (optional), e.g. Draft 3",
+						cta: "Save",
+						onSubmit: (name) => void this.saveNow(f, name),
+					}).open();
 				}
 				return true;
 			},
 		});
+	}
 
-		this.addCommand({
-			id: "recover-deleted-notes",
-			name: "Recover deleted notes",
-			icon: "archive-restore",
-			callback: () => new DeletedNotesModal(this).open(),
-		});
+	/** Save the note as it is right now, named or not. */
+	private async saveNow(f: TFile, name: string): Promise<void> {
+		try {
+			const v = name ? await this.tracker.saveNamed(f.path, name) : await this.tracker.capture(f.path, { source: "manual" });
+			if (!v) {
+				this.center.add({ kind: "info", title: "Nothing changed since the last version", path: f.path });
+				return;
+			}
+			if (name) this.activity?.emit("name", { p: f.path, v: v.id, name });
+			this.center.add({
+				kind: "done",
+				title: name ? `Saved “${name}”` : "Saved a version",
+				path: f.path,
+				actions: [{ label: "History", run: () => this.openHistory(f.path) }],
+			});
+		} catch (e) {
+			this.center.error(`Couldn't save the version: ${e instanceof Error ? e.message : e}`, f.path);
+		}
+	}
 
-		this.addCommand({
-			id: "toggle-autosave",
-			name: "Turn AutoSave on or off",
-			icon: "power",
-			callback: () => void this.setEnabled(!this.settings.enabled),
-		});
-
-		this.addCommand({
-			id: "snapshot-all-notes",
-			name: "Snapshot every note (backup point for the whole vault)",
-			icon: "camera",
-			callback: () => void this.snapshotAll(),
-		});
+	openSearch(): void {
+		new SearchAllModal(this.app, this).open();
 	}
 
 	// ─────────────────────────── device ───────────────────────────
@@ -310,7 +254,16 @@ export default class VersionHistoryPlugin extends Plugin {
 	// ─────────────────────────── settings ───────────────────────────
 
 	async loadSettings(): Promise<void> {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+		const saved = ((await this.loadData()) ?? {}) as Partial<VHSettings>;
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
+		if ((saved.settingsVersion ?? 1) < 2) {
+			// 2.5: fewer ways in by default (the status bar icon and the commands); the rest can be turned back on
+			this.settings.showHeaderButton = false;
+			this.settings.showRibbonIcon = false;
+			this.settings.showMenuItems = false;
+			this.settings.settingsVersion = 2;
+			await this.saveData(this.settings);
+		}
 	}
 
 	async saveSettings(): Promise<void> {
@@ -321,7 +274,7 @@ export default class VersionHistoryPlugin extends Plugin {
 		this.settings.enabled = on;
 		await this.saveSettings();
 		if (!on) await this.tracker.flushAll();
-		new Notice(on ? "AutoSave is on — every change will be saved." : "AutoSave is off. Turn it back on any time from the status bar.");
+		this.center.add({ kind: "info", title: on ? "AutoSave is on" : "AutoSave is off" });
 		if (on) {
 			const f = this.app.workspace.getActiveFile();
 			if (f) void this.tracker.onFileOpen(f);
@@ -409,28 +362,25 @@ export default class VersionHistoryPlugin extends Plugin {
 			try {
 				const text = await this.store.getContent(v);
 				const file = await this.tracker.recreate(path, text, "Recovered after it was deleted");
-				new Notice(`“${file.basename}” is back.`);
+				this.center.add({ kind: "done", title: `“${file.basename}” is back`, path: file.path, actions: [{ label: "History", run: () => this.openHistory(file.path) }] });
 				await workspaceOpen(this, file);
 				return file;
 			} catch {
 				// try the version before
 			}
 		}
-		new Notice("Couldn't recover this note — its history is damaged.");
+		this.center.error("Couldn't recover this note: its history is damaged.", path);
 		return null;
 	}
 
-	async snapshotAll(): Promise<void> {
-		const notice = new Notice("Taking a snapshot of every note…", 0);
+	/** Save a first version of every note that has none yet. */
+	async snapshotAll(onProgress?: (done: number, total: number) => void): Promise<void> {
 		try {
-			const created = await this.tracker.snapshotAll((done, total) => {
-				notice.setMessage(`Taking a snapshot of every note… ${done} / ${total}`);
-			});
-			notice.setMessage(created ? `Done — saved a first version of ${created} note${created === 1 ? "" : "s"}.` : "Done — every note already had history.");
+			const created = await this.tracker.snapshotAll((done, total) => onProgress?.(done, total));
+			this.center.add({ kind: "done", title: created ? `Saved a first version of ${created} note${created === 1 ? "" : "s"}` : "Every note already had history" });
 		} catch (e) {
-			notice.setMessage(`Snapshot stopped: ${e instanceof Error ? e.message : e}`);
+			this.center.error(`Snapshot stopped: ${e instanceof Error ? e.message : e}`);
 		}
-		window.setTimeout(() => notice.hide(), 6000);
 	}
 }
 

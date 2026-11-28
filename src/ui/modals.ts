@@ -138,19 +138,3 @@ export class DeletedNotesModal extends Modal {
 }
 
 /** A notice with an Undo button. */
-export function undoNotice(message: string, undo: () => Promise<unknown>): void {
-	const frag = createFragment((f) => {
-		const box = f.createDiv({ cls: "vh-notice" });
-		box.createDiv({ cls: "vh-notice-body", text: message });
-		const btn = box.createEl("button", { text: "Undo" });
-		btn.addEventListener("click", async () => {
-			try {
-				await undo();
-				new Notice("Undone.");
-			} catch (e) {
-				new Notice(`Couldn't undo: ${e instanceof Error ? e.message : e}`);
-			}
-		});
-	});
-	new Notice(frag, 10000);
-}
