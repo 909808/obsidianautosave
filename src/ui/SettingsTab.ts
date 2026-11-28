@@ -57,7 +57,7 @@ export class VHSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName("Playback")
-			.setDesc("Plays when you zoom into a moment in Lanes. The list view never moves.")
+			.setDesc("Plays when you open a moment in Lanes. The list view never moves.")
 			.addDropdown((d) =>
 				d
 					.addOptions({ loop: "Play and loop", once: "Play once", off: "Don't play automatically" })

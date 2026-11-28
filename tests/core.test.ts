@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyDelta, makeDelta } from "../src/core/delta";
 import { buildHunks, diffStats, diffTexts, newText, oldText, revertHunk, tokenize } from "../src/core/textdiff";
 import { countWords } from "../src/core/words";
+import { anchorOf, cutsOnly, injectCuts } from "../src/core/cuts";
 import { hashText } from "../src/core/hash";
 import { lengthFromHash, parseSegment } from "../src/core/format";
 
@@ -174,5 +175,65 @@ describe("removed passages", () => {
 		expect(await scan(["The lamp had not been lit in elevn years, not once.", "The lamp had not been lit in eleven years, not once."])).toEqual([]);
 		expect(await scan([`A.\n${para}`, "A.\nIt came as three long flashes from the far side of the harbour, where no lighthouse had ever stood."])).toEqual([]);
 		expect(await scan([`${para}\n\nB.`, `B.\n\n${para}`])).toEqual([]);
+	});
+});
+
+describe("cuts, shown where they were", () => {
+	const kept = "Why do lighthouses matter?\n\nThey mark the edge of the known.";
+	const cut = "There was a ferry once, a flat thing that crossed twice a day and smelled of diesel.";
+	const before = `Why do lighthouses matter?\n\n${cut}\n\nThey mark the edge of the known.`;
+
+	it("finds where a cut passage sat in the text that came after", () => {
+		const at = anchorOf(before, kept, cut);
+		expect(at).not.toBeNull();
+		expect(kept.slice(0, at!)).toBe("Why do lighthouses matter?\n\n");
+	});
+
+	it("puts cuts back into the diff as deletions, at their place, without changing the final text", () => {
+		const pieces = diffTexts(kept, kept);
+		const out = injectCuts(pieces, [{ text: cut, at: anchorOf(before, kept, cut) }]);
+		expect(newText(out)).toBe(kept);
+		expect(oldText(out)).toBe(`Why do lighthouses matter?\n\n${cut}\n\nThey mark the edge of the known.`);
+	});
+
+	it("puts cuts with no known place at the end", () => {
+		const out = injectCuts(diffTexts("", kept), [{ text: "A stray line that went nowhere at all.", at: null }]);
+		expect(newText(out)).toBe(kept);
+		expect(out[out.length - 1]).toEqual({ type: "del", text: "\n\nA stray line that went nowhere at all." });
+	});
+
+	it("keeps several cuts in order", () => {
+		const text = "One.\n\nTwo.\n\nThree.";
+		const out = injectCuts(diffTexts(text, text), [
+			{ text: "after two", at: text.indexOf("Three") },
+			{ text: "after one", at: text.indexOf("Two") },
+		]);
+		expect(newText(out)).toBe(text);
+		expect(oldText(out)).toBe("One.\n\nafter one\n\nTwo.\n\nafter two\n\nThree.");
+	});
+});
+
+describe("the cuts view", () => {
+	it("keeps two neighbouring cuts apart", () => {
+		const text = "Kept.\n\nAlso kept.";
+		const pieces = [
+			{ type: "eq" as const, text: "Kept.\n\n" },
+			{ type: "del" as const, text: "There had been a ferry once and it smelled of diesel" },
+			{ type: "eq" as const, text: "Also kept." },
+		];
+		const out = injectCuts(pieces, [{ text: "The gulls had stopped coming the year the light went out.", at: "Kept.\n\n".length }]);
+		expect(oldText(out)).toContain("diesel\n\nThe gulls");
+		expect(newText(out)).toBe(text);
+	});
+
+	it("shows only real cuts: small edits drop out, additions read as plain text", () => {
+		const before = "The lamp had not been lit in eleven years.\n\nThere had been a ferry once, a flat thing that crossed twice a day.\n\nEnd.";
+		const after = "The lamp had not been lit in nine years.\n\nEnd. New line.";
+		const out = cutsOnly(diffTexts(before, after), 6);
+		expect(newText(out)).toBe(after);
+		expect(out.filter((p) => p.type === "ins")).toEqual([]);
+		const dels = out.filter((p) => p.type === "del").map((p) => p.text);
+		expect(dels.length).toBe(1);
+		expect(dels[0]).toContain("ferry");
 	});
 });

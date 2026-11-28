@@ -17,7 +17,8 @@
 	position: relative;
 	display: flex;
 	flex-direction: column;
-	height: 100%;
+	flex: 1 1 auto;
+	min-height: 0;
 	padding: 0 !important;
 	overflow: hidden;
 	outline: none;
@@ -585,22 +586,58 @@
 	transform-origin: 0 0;
 	will-change: transform;
 }
-.vh-lanes-bands {
+/* the lanes as a git-style tree on the plane: main line in the accent colour, branches in grey */
+.vh-lanes-rails {
+	position: absolute;
+	left: 0;
+	top: 0;
+	overflow: visible;
+	pointer-events: none;
+}
+.vh-rail {
+	fill: none;
+	stroke-width: 10px;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+	transition: opacity 220ms ease;
+}
+.vh-rail.is-main {
+	stroke: rgba(var(--vh-accent-rgb), 0.55);
+}
+.vh-rail.is-branch {
+	stroke: rgba(var(--vh-ink-rgb), 0.2);
+}
+.vh-rail.is-off,
+.vh-lanes-label.is-off {
+	opacity: 0.35;
+}
+.vh-lanes-labels {
 	position: absolute;
 	left: 0;
 	top: 0;
 }
-
-/* the lanes: the current line in the accent colour, branches in grey */
-.vh-lanes-band {
+.vh-lanes-label {
 	position: absolute;
-	border-radius: 23px;
-	background: rgba(var(--vh-accent-rgb), var(--vh-lane-a));
-	box-shadow: inset 0 0 0 1px rgba(var(--vh-accent-rgb), var(--vh-lane-b));
+	display: flex;
+	align-items: baseline;
+	gap: 12px;
+	white-space: nowrap;
+	font-size: 26px;
+	pointer-events: none;
+	transition: opacity 220ms ease;
 }
-.vh-lanes-band.is-branch {
-	background: rgba(var(--vh-ink-rgb), 0.05);
-	box-shadow: inset 0 0 0 1px rgba(var(--vh-ink-rgb), 0.13);
+.vh-lanes-label-name {
+	font-weight: 650;
+	color: var(--text-normal);
+}
+.vh-lanes-label.is-main .vh-lanes-label-name {
+	color: rgb(var(--vh-accent-rgb));
+}
+.vh-lanes-label-detail {
+	color: var(--text-faint);
+}
+.vh-lanes-view.is-expanded .vh-lanes-label {
+	opacity: 0;
 }
 
 /* moments */
@@ -623,6 +660,9 @@
 .vh-lanes-card.is-focus {
 	border-color: rgba(var(--vh-accent-rgb), 0.8);
 	box-shadow: 0 0 0 3px rgba(var(--vh-accent-rgb), 0.16), 0 14px 34px -14px var(--vh-shadow);
+}
+.vh-lanes-card.is-off:not(.is-focus) {
+	opacity: 0.55;
 }
 .vh-lanes-view.is-expanded .vh-lanes-card:not(.is-open) {
 	opacity: 0.16;
@@ -788,25 +828,299 @@
 	filter: brightness(1.08);
 }
 
-/* zoom: + opens the moment in the middle, − closes it and zooms out */
-.vh-lanes-zoom {
+/* the open moment: Text / Cuts, Restore, and the X */
+.vh-lanes-seg {
+	display: flex;
+	gap: 2px;
+	padding: 2px;
+	border-radius: 7px;
+	background: rgba(var(--vh-ink-rgb), 0.06);
+}
+.vh-lanes-seg button {
+	height: 22px;
+	padding: 0 10px;
+	border: none;
+	border-radius: 5px;
+	background: transparent;
+	box-shadow: none;
+	font-size: var(--font-ui-smaller);
+	font-weight: 500;
+	color: var(--text-muted);
+	cursor: pointer;
+}
+.vh-lanes-seg button.is-active {
+	background: var(--vh-card);
+	color: var(--text-normal);
+	box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.vh-lanes-count {
+	margin-left: 5px;
+	padding: 0 5px;
+	border-radius: 999px;
+	font-size: 10.5px;
+	color: rgb(var(--vh-del-rgb));
+	background: rgba(var(--vh-del-rgb), 0.12);
+}
+.vh-lanes-close {
+	padding: 4px;
+}
+.vh-lanes-cuts {
+	display: none;
+}
+.vh-lanes-card.is-cuts .vh-lanes-cbody,
+.vh-lanes-card.is-cuts .vh-lanes-bar {
+	display: none !important;
+}
+.vh-lanes-card.is-cuts .vh-lanes-cuts {
+	display: block;
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 18px 40px 40px;
+	cursor: text;
+	user-select: text;
+	-webkit-user-select: text;
+}
+.vh-lanes-cuts.is-loading {
+	opacity: 0.5;
+}
+.vh-lanes-cuts-note {
+	margin-bottom: 14px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-faint);
+}
+.vh-lanes-cuts-doc {
+	font-family: var(--font-text);
+	font-size: var(--font-text-size, 16px);
+	line-height: var(--line-height-normal, 1.6);
+	color: var(--text-normal);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+/* here the text reads as it ended: only the cuts are marked */
+.vh-lanes-cuts-doc ins.vh-ins,
+.vh-lanes-cuts-doc span.vh-ins {
+	background: none;
+	color: inherit;
+	text-decoration: none;
+}
+.vh-lanes-cuts-doc del.vh-del,
+.vh-lanes-cuts-doc span.vh-del {
+	color: rgb(var(--vh-del-rgb));
+	background: rgba(var(--vh-del-rgb), 0.07);
+	text-decoration: line-through;
+	text-decoration-color: rgba(var(--vh-del-rgb), 0.5);
+	border-radius: 3px;
+}
+.vh-lanes-cuts-doc .vh-change.is-clickable {
+	cursor: pointer;
+}
+
+/* "2 cuts": click to see them where they were */
+.vh-cuts-link {
+	color: rgb(var(--vh-del-rgb));
+	cursor: pointer;
+	white-space: nowrap;
+}
+.vh-cuts-link::before {
+	content: " · ";
+	color: var(--text-faint);
+}
+.vh-lanes-cmeta .vh-cuts-link::before {
+	content: "  ·  ";
+	white-space: pre;
+}
+.vh-cuts-link:hover {
+	text-decoration: underline;
+}
+
+/* the branch tree, on the plane; it steps aside while a moment is open */
+.vh-tree {
 	position: absolute;
-	right: 14px;
-	bottom: 14px;
+	left: 12px;
+	top: 12px;
+	bottom: 12px;
 	z-index: 3;
+	width: 280px;
 	display: flex;
 	flex-direction: column;
-	gap: 2px;
-	padding: 4px;
-	border-radius: 12px;
+	border-radius: 14px;
 	background: var(--vh-glass);
 	border: 1px solid var(--vh-glass-edge);
-	-webkit-backdrop-filter: blur(20px) saturate(1.6);
-	backdrop-filter: blur(20px) saturate(1.6);
-	box-shadow: 0 4px 16px -6px var(--vh-shadow);
+	-webkit-backdrop-filter: blur(22px) saturate(1.6);
+	backdrop-filter: blur(22px) saturate(1.6);
+	box-shadow: 0 10px 30px -14px var(--vh-shadow);
+	transition: opacity 240ms ease, transform 300ms var(--vh-ease);
 }
-.vh-lanes-zoom .clickable-icon {
-	padding: 6px;
+.vh-tree.is-away {
+	opacity: 0;
+	transform: translateY(14px);
+	pointer-events: none;
+}
+.vh-tree-head {
+	flex: none;
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 12px 10px 10px 16px;
+	border-bottom: 1px solid var(--vh-hair);
+}
+.vh-tree-on {
+	flex: 1;
+	min-width: 0;
+}
+.vh-tree-on-label {
+	font-size: 11px;
+	color: var(--text-faint);
+}
+.vh-tree-on-name {
+	font-size: var(--font-ui-medium);
+	font-weight: 650;
+	color: var(--text-normal);
+}
+.vh-tree-on-name.is-main {
+	color: rgb(var(--vh-accent-rgb));
+}
+.vh-tree-on-detail {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.vh-tree-hide {
+	flex: none;
+	padding: 4px;
+}
+.vh-tree-scroll {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 4px 0 10px;
+}
+.vh-tree-list {
+	position: relative;
+}
+.vh-tree-graph {
+	position: absolute;
+	left: 0;
+	top: 0;
+	pointer-events: none;
+}
+.vh-tree-day {
+	padding: 10px 12px 2px var(--vh-gutter, 40px);
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--text-faint);
+}
+.vh-tree-row {
+	position: relative;
+	padding: 6px 12px 6px var(--vh-gutter, 40px);
+	cursor: pointer;
+	transition: opacity 200ms ease;
+}
+.vh-tree-row:hover {
+	background: rgba(var(--vh-ink-rgb), 0.04);
+}
+.vh-tree-row.is-focus {
+	background: rgba(var(--vh-accent-rgb), 0.12);
+}
+.vh-tree-row.is-off:not(:hover) {
+	opacity: 0.5;
+}
+.vh-tree-top {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 18px;
+}
+.vh-tree-time {
+	font-size: var(--font-ui-small);
+	font-weight: 500;
+	color: var(--text-normal);
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+.vh-tree-tag {
+	padding: 0 6px;
+	border-radius: 999px;
+	font-size: 10.5px;
+	font-weight: 600;
+	line-height: 16px;
+	color: var(--text-muted);
+	border: 1px solid var(--vh-edge);
+	white-space: nowrap;
+}
+.vh-tree-tag.is-now {
+	color: rgb(var(--vh-accent-rgb));
+	border-color: rgba(var(--vh-accent-rgb), 0.45);
+}
+.vh-tree-meta {
+	font-size: 11.5px;
+	color: var(--text-muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.vh-tree-cuts {
+	color: rgb(var(--vh-del-rgb));
+}
+.vh-tree-cuts::before {
+	content: " · ";
+	color: var(--text-faint);
+}
+.vh-tree-line {
+	fill: none;
+	stroke-width: 2px;
+	stroke-linecap: round;
+}
+.vh-tree-line.is-main {
+	stroke: rgba(var(--vh-accent-rgb), 0.85);
+}
+.vh-tree-line.is-branch {
+	stroke: rgba(var(--vh-ink-rgb), 0.32);
+}
+.vh-tree-line.is-faded {
+	opacity: 0.4;
+}
+.vh-tree-dot {
+	stroke: var(--vh-card);
+	stroke-width: 2px;
+}
+.vh-tree-dot.is-main {
+	fill: rgb(var(--vh-accent-rgb));
+}
+.vh-tree-dot.is-branch {
+	fill: rgba(var(--vh-ink-rgb), 0.42);
+}
+.vh-tree-dot:not(.is-on) {
+	opacity: 0.45;
+}
+.vh-tree-dot.is-focus {
+	stroke: rgba(var(--vh-accent-rgb), 0.35);
+	stroke-width: 4px;
+	opacity: 1;
+}
+.vh-tree-show {
+	position: absolute;
+	left: 12px;
+	top: 12px;
+	z-index: 3;
+	display: none;
+	padding: 7px;
+	border-radius: 10px;
+	background: var(--vh-glass);
+	border: 1px solid var(--vh-glass-edge);
+	-webkit-backdrop-filter: blur(20px);
+	backdrop-filter: blur(20px);
+}
+.vh-lanes-view.is-tree-closed:not(.is-expanded) .vh-tree-show {
+	display: inline-flex;
+}
+
+/* the history tab gets the whole space: Obsidian's floating status bar steps aside */
+body.vh-history-active .status-bar {
+	display: none !important;
 }
 
 /* replay: the caret, and deleted text folding closed */

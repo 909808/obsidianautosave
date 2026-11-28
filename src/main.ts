@@ -43,6 +43,7 @@ export default class VersionHistoryPlugin extends Plugin {
 	}
 
 	onunload(): void {
+		document.body.removeClass("vh-history-active");
 		void this.tracker.flushAll();
 		for (const el of this.headerButtons.values()) el.remove();
 		this.headerButtons.clear();
@@ -62,7 +63,14 @@ export default class VersionHistoryPlugin extends Plugin {
 				this.statusBar?.update();
 			})
 		);
-		this.registerEvent(workspace.on("active-leaf-change", () => this.statusBar?.update()));
+		this.registerEvent(
+			workspace.on("active-leaf-change", (leaf) => {
+				this.statusBar?.update();
+				// the status bar floats over the bottom right; give the history tab the whole space
+				document.body.toggleClass("vh-history-active", leaf?.view.getViewType() === VIEW_TYPE_HISTORY);
+			})
+		);
+		document.body.toggleClass("vh-history-active", workspace.getActiveViewOfType(HistoryView) !== null);
 		this.registerEvent(workspace.on("layout-change", () => this.refreshHeaderButtons()));
 		this.registerEvent(tracker.on("status", () => this.statusBar?.update()));
 		this.registerEvent(

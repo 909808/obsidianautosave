@@ -1,6 +1,6 @@
 # AutoSave & Version History for Obsidian
 
-Word-style AutoSave for your notes. Every change is saved as a version while you type, and nothing is ever overwritten. Restoring an old version keeps the edits you'd moved past as a branch you can go back to. Anything you delete stays in the history, at the spot where you deleted it.
+Word-style AutoSave for your notes. Every change is saved as a version while you type, and nothing is ever overwritten. Restoring an old version keeps the edits you'd moved past as a branch you can go back to. Anything you cut stays in the history, shown where it was.
 
 ![Lanes](docs/lanes.gif)
 
@@ -10,7 +10,7 @@ Open it from the clock button on any note, the **Saved** indicator in the status
 
 ![Version history](docs/history-light.png)
 
-- **The version list** groups your saves by day and by editing session. Branches show up as lanes next to the main line.
+- **The version list** groups your saves by day and by editing session. Versions on a branch say which one (*Branch 1*); Lanes shows the whole tree.
 - **Changes** shows what changed in the selected version, word by word. Added text is shaded and removed text is struck through.
 - **Compare** shows how an old version differs from your note now. **Click any single change to undo just that part.**
 - **Read** shows the version as formatted text.
@@ -22,34 +22,36 @@ Open it from the clock button on any note, the **Saved** indicator in the status
   - hide unchanged text
   - show named versions only
 
-### Deleting freely
+### Cuts
 
-Delete whatever you like: it's still in the history, where it happened.
+Cut whatever you like: it's kept, and you can always see it where it was.
 
-- A session that removed a passage says so in the list (*2 passages removed*).
-- Open it in **Changes** and the deleted text is right there, struck through, in place.
-- Click it and choose **Put back into the note**. It goes back where it was in your note as it is now, even if you've written more since.
-
-This also catches text deleted gradually with backspace, and text typed and deleted between saves (from the typing record).
+- A session or moment that cut something says so in red (*2 cuts*). A cut is a passage of six words or more that you wrote and later removed, and that isn't in the note now.
+- **Click "2 cuts"** and **Changes** opens on that session with the cuts struck through, in place. That includes passages you wrote and cut within the same session, which a plain before-and-after can't show.
+- Click a cut and choose **Put back into the note**. It goes back where it was in your note as it is now, even if you've written more since.
 
 ## Lanes
 
-Press the **Lanes** button in the tab header (or `L`) to see the same history as a map.
+Press the **Lanes** button in the tab header (or `L`) to see the same history from above, as a plane with its branch tree on it.
 
-![Lanes, zoomed out](docs/lanes-light.png)
+![Lanes](docs/lanes-light.png)
 
-- **Each card is a moment**, laid out left to right in time. The main line is a green lane in light mode and purple in dark mode. Each branch runs on its own grey lane above it, joined where it split off.
-- **Move around it like a canvas.** Drag, or scroll with two fingers on a trackpad, and it settles on the nearest card when you stop. A mouse wheel moves along time. Clicking a card or using the arrow keys travels there *along the lanes*, never cutting across.
-- **Zoom in to open a moment.** Pinch in (or press `+`, `Enter`, or double-click) and the card opens full size and replays how it was typed, key by key.
+- **The branch tree** sits on the left of the plane, git-style. Newest is at the top, with one line per branch curving into the one it grew from. Each branch's tip is labelled (*Now*, *Branch 1*…). The top says which branch you're on and where it grew from. The branch you're on, and everything it grew from, stands out; the rest fades. Click a row to travel there. You can hide the tree, and it steps aside while a moment is open.
+- **On the plane**, each card is a moment, left to right in time. The main line is green in light mode and purple in dark mode. Branches are grey lines above it, curving off where they began and named at their start.
+- **Move around it like a canvas.** Drag, or scroll with two fingers, and it settles on the nearest moment when you stop. Travelling to a moment always follows the lines, never cutting across. There's no zooming: you're always looking down from the same height.
+- **Click a moment to open it.** It opens full size and replays how it was typed, key by key.
   - Pause it with `Space`, and drag the slider to any point.
   - The clock shows the exact time of what's on screen.
   - The speed chip cycles 1× to 8×.
-- **Zoom out to roam again.** While a card is open, scrolling reads it and never moves the map. Pinch out (or press `−` or `Esc`) to close it.
+  - **Cuts** shows the text as it ended, with each passage cut in it struck through where it was. Click one to put it back.
+  - **X** (or `Esc`) closes it. While it's open, scrolling reads it and never moves the plane.
 - **Open this moment** takes the exact text on screen, even between two saves, back to the history view (*instance mode*). There you can see its changes, compare it with your note, or **Restore** it. A restored moment is saved as a new version, and nothing after it is lost.
 
 ![An open moment](docs/lanes-open-dark.png)
 
-![The exact moment, in the history view](docs/moment-dark.png)
+![Cuts, where they were](docs/cuts-dark.png)
+
+The history tab takes the whole space: Obsidian's status bar (bottom right) is hidden while it's the active tab.
 
 ## Safety net
 
@@ -91,8 +93,7 @@ To protect notes you haven't edited yet, run **Snapshot every note** once from t
 | ← / → | step one save at a time | back / forward in time |
 | `[` / `]` | previous / next change | |
 | `L` | open Lanes | |
-| `+` / `Enter` | | open the moment |
-| `−` | | close it / zoom out |
+| Click / `Enter` | | open the moment |
 | Space | | pause / play typing |
 | Esc | | close the moment, then back to the list |
 
@@ -106,7 +107,7 @@ npm run build   # type-check and bundle main.js
 
 The code is in `src/`:
 
-- `core/`: storage, the branch timeline, removed-passage tracking, and the typing recorder/replay, with no Obsidian dependencies
+- `core/`: storage, the branch timeline, cut tracking, and the typing recorder/replay, with no Obsidian dependencies
 - `tracker.ts`: decides when to save
 - `typingCapture.ts`: the editor hook for typing
 - `ui/`: the history view, Lanes and replay
