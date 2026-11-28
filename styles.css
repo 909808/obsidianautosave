@@ -763,18 +763,35 @@
 .vh-view.is-graph > .vh-body {
 	visibility: hidden;
 }
-.vh-graph-scroll {
+/* the canvas: a faint grey checkerboard of big squares that moves and scales with the tree */
+.vh-graph {
+	--vh-field: #f3f3f4;
+	--vh-check: rgba(0, 0, 0, 0.026);
+}
+.theme-dark .vh-graph {
+	--vh-field: #18181a;
+	--vh-check: rgba(255, 255, 255, 0.028);
+}
+.vh-graph-viewport {
 	position: absolute;
 	inset: 0;
-	overflow: auto;
+	overflow: hidden;
 	cursor: grab;
+	touch-action: none;
+	background-color: var(--vh-field);
+	background-image: conic-gradient(var(--vh-check) 25%, transparent 0 50%, var(--vh-check) 0 75%, transparent 0);
 }
-.vh-graph.is-panning .vh-graph-scroll {
+.vh-graph.is-panning .vh-graph-viewport {
 	cursor: grabbing;
 }
-.vh-graph-canvas {
-	position: relative;
-	margin: 0 auto;
+.vh-graph-scene {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 0;
+	height: 0;
+	transform-origin: 0 0;
+	will-change: transform;
 }
 .vh-graph-svg {
 	position: absolute;
@@ -782,6 +799,8 @@
 	top: 0;
 	overflow: visible;
 	pointer-events: none;
+	user-select: none;
+	-webkit-user-select: none;
 }
 .vh-graph-edge {
 	stroke: rgba(var(--vh-ink-rgb), 0.24);
@@ -797,7 +816,7 @@
 	stroke-width: 2px;
 }
 .vh-graph-under {
-	fill: var(--background-primary);
+	fill: var(--vh-field);
 }
 .vh-graph-dot {
 	fill: rgba(var(--vh-ink-rgb), 0.38);
@@ -809,7 +828,7 @@
 	fill: rgba(var(--vh-accent-rgb), 0.55);
 }
 .vh-graph-dot.is-named {
-	fill: var(--background-primary);
+	fill: var(--vh-field);
 	stroke: rgba(var(--vh-ink-rgb), 0.5);
 	stroke-width: 2px;
 }

@@ -23,7 +23,7 @@ The **branch button** in the tab header (or `G`) swaps the history for its tree:
 - **The branch you're on** (from the first version to now) is lit in your accent color. When you look at a dot on another branch, that branch lights up softly. Everything else stays grey.
 - **It opens at the version you're looking at,** ringed. Hover a dot to see when it was and what changed.
 - **Click a dot** to open its text: what was written on that branch, from where it grew. Press the button again and the tree is right where you left it.
-- **Getting around:** drag or scroll to move, ↑/↓ go up and down a branch, ←/→ go across, and `Enter` opens a dot. Right-click a dot to restore it.
+- **It's a canvas.** Drag or scroll with two fingers to move around, and pinch (or Ctrl/⌘ + scroll, or `+`/`−`) to zoom. A faint grey checkerboard moves with it. ↑/↓ go up and down a branch, ←/→ go across, and `Enter` opens a dot. Right-click a dot to restore it.
 
 ![Version tree](docs/tree-light.png)
 
