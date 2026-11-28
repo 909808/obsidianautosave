@@ -23,6 +23,8 @@ export interface VHSettings {
 	showHeaderButton: boolean;
 	/** the history icon in Obsidian's left sidebar (ribbon) */
 	showRibbonIcon: boolean;
+	/** pop-ups after restoring, putting text back, undoing a change or copying */
+	actionNotices: boolean;
 	defaultMode: ViewMode;
 	/** hide long unchanged stretches in the changes view */
 	collapseUnchanged: boolean;
@@ -45,6 +47,7 @@ export const DEFAULT_SETTINGS: VHSettings = {
 	showStatusBar: true,
 	showHeaderButton: true,
 	showRibbonIcon: true,
+	actionNotices: true,
 	defaultMode: "changes",
 	collapseUnchanged: false,
 	recordTyping: true,

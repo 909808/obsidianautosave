@@ -77,7 +77,7 @@ It all lives in a hidden folder in your vault, **`.version-history`**, as plain 
 - **No sync conflicts.** Each computer writes its own files.
 - **Damage is caught.** Every version carries a fingerprint of its exact text.
 - **Failed saves retry on their own.**
-- **Big deletions get a notice** with a button to review them, in case a slip or a sync wiped something. You can turn it off in settings (Display), along with the sidebar icon, the status bar icon and the button on notes.
+- **Big deletions get a notice** with a button to review them, in case a slip or a sync wiped something. You can turn it off in settings (Display), along with the pop-ups after restoring, the sidebar icon, the status bar icon and the button on notes.
 - **Renames and moves are followed,** and deleted notes keep their history (**Recover deleted notes**).
 - **It only edits your notes when you ask,** and saves your current text first.
 

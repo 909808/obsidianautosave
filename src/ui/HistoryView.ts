@@ -385,7 +385,7 @@ export class HistoryView extends ItemView {
 			else next = cur.slice(0, pos) + text + cur.slice(pos);
 			const prev = await this.plugin.tracker.applyEdit(path, cur, next, "Put back deleted text");
 			this.plugin.activity?.emit("putback", { p: path, v: this.sel ? this.versions[this.sel.pos]?.id : null, len: text.length, h: clipHash(text) });
-			undoNotice("Put back.", () => this.plugin.tracker.restoreContent(path, prev, "Took it out again"));
+			this.done("Put back.", () => this.plugin.tracker.restoreContent(path, prev, "Took it out again"));
 			await this.reload();
 		} catch (e) {
 			new Notice(e instanceof Error ? e.message : String(e));
@@ -1177,7 +1177,7 @@ export class HistoryView extends ItemView {
 		try {
 			const before = await this.plugin.tracker.applyEdit(path, expected, next, `Undid one change (compared with ${whenLabel(v.time)})`);
 			this.plugin.activity?.emit("revert", { p: path, v: v.id });
-			undoNotice("Change undone.", () => this.plugin.tracker.restoreContent(path, before, "Brought back an undone change"));
+			this.done("Change undone.", () => this.plugin.tracker.restoreContent(path, before, "Brought back an undone change"));
 		} catch (e) {
 			new Notice(e instanceof Error ? e.message : String(e));
 		}
@@ -1186,6 +1186,11 @@ export class HistoryView extends ItemView {
 	}
 
 	// ─────────────────────────── actions ───────────────────────────
+
+	/** The pop-up after an action (with Undo), unless they're turned off in settings. */
+	private done(message: string, undo: () => Promise<unknown>): void {
+		if (this.plugin.settings.actionNotices) undoNotice(message, undo);
+	}
 
 	/** Word-style: the old text becomes the current text (as a new version). Nothing is lost. */
 	private async restoreSelected(): Promise<void> {
@@ -1203,7 +1208,7 @@ export class HistoryView extends ItemView {
 		try {
 			if (!this.noteFile()) {
 				const file = await this.plugin.tracker.recreate(path, text, label, { time: v.time, hash: v.hash });
-				new Notice(`“${file.basename}” is back.`);
+				if (this.plugin.settings.actionNotices) new Notice(`“${file.basename}” is back.`);
 				if (file.path !== path) await this.plugin.openHistory(file.path);
 				else {
 					this.followLatest = true;
@@ -1216,7 +1221,7 @@ export class HistoryView extends ItemView {
 				new Notice("The note already matches this version.");
 				return;
 			}
-			undoNotice(`${label}.`, () => this.plugin.tracker.restoreContent(path, res.before, "Undid a restore", res.beforeRef));
+			this.done(`${label}.`, () => this.plugin.tracker.restoreContent(path, res.before, "Undid a restore", res.beforeRef));
 			this.plugin.activity?.emit("restore", { p: path, v: v.id });
 			this.followLatest = true;
 			this.sel = null;
@@ -1230,7 +1235,7 @@ export class HistoryView extends ItemView {
 	private async copy(text: string, v?: TimelineVersion): Promise<void> {
 		await navigator.clipboard.writeText(text);
 		if (this.notePath) this.plugin.activity?.copied(text, { p: this.notePath, from: "history", v: v?.id });
-		new Notice("Copied.");
+		if (this.plugin.settings.actionNotices) new Notice("Copied.");
 	}
 
 	private async copyVersion(v: TimelineVersion): Promise<void> {

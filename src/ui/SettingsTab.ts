@@ -142,6 +142,16 @@ export class VHSettingTab extends PluginSettingTab {
 		);
 
 		new Setting(containerEl)
+			.setName("Pop-ups after restoring")
+			.setDesc("The pop-up (with Undo) after you restore a version, put text back or undo a change, and the one after copying. Errors still show. Without it, you can still go back from the history: nothing is ever lost.")
+			.addToggle((t) =>
+				t.setValue(s.actionNotices).onChange(async (v) => {
+					s.actionNotices = v;
+					await save();
+				})
+			);
+
+		new Setting(containerEl)
 			.setName("Notify when a lot is deleted at once")
 			.setDesc("A pop-up when much of a note disappears in one go (a slip, or a sync overwriting it). Everything is still saved in history either way.")
 			.addToggle((t) =>
