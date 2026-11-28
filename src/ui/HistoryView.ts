@@ -6,12 +6,24 @@ import { Branch, DayGroup, SessionItem, TimelineItem, TimelineVersion, buildTime
 import { Hunk, Piece, diffStats, diffTexts, newText, revertHunk } from "../core/textdiff";
 import { renderDiff } from "./diffRender";
 import { TextPromptModal, undoNotice } from "./modals";
-import { TimeTravel, TravelCard } from "./TimeTravel";
+import { TimeTravel, TravelCard, TravelRemoved } from "./TimeTravel";
+import { Removal, findRemovals } from "../core/removed";
 import { icon as setIcon } from "./icons";
 import { dayLabel, fileStamp, formatCount, plural, timeLabel, whenLabel } from "../time";
 import { localDayKey } from "../core/store";
 
 export const VIEW_TYPE_HISTORY = "autosave-version-history";
+
+interface RemovedEntry {
+	key: string;
+	/** visible position of the last version that still had the passage */
+	fromPos: number;
+	/** visible position where it was removed */
+	atPos: number;
+	text: string;
+	words: number;
+	time: number;
+}
 
 interface Selection {
 	pos: number;
@@ -45,6 +57,9 @@ export class HistoryView extends ItemView {
 	private focusedChange = -1;
 	private preview: Component | null = null;
 	private travel: TimeTravel | null = null;
+	private removalCache = new Map<string, Removal[]>();
+	private removed: RemovedEntry[] = [];
+	private scanToken = 0;
 	private resizeObserver: ResizeObserver | null = null;
 
 	private titleEl!: HTMLElement;
@@ -245,7 +260,106 @@ export class HistoryView extends ItemView {
 		this.renderTitle();
 		this.renderList();
 		this.restoreSelection();
-		this.travel?.update(this.travelCards());
+		this.travel?.update(this.travelCards(), this.travelRemoved());
+		void this.scanRemovals();
+	}
+
+	/** Find passages you wrote and later deleted (not typos), so they can be seen and put back. */
+	private async scanRemovals(): Promise<void> {
+		const token = ++this.scanToken;
+		const store = this.plugin.store;
+		const out: RemovedEntry[] = [];
+		let work = 0;
+		for (const v of this.versions) {
+			if (v.parent < 0 || v.damaged) continue;
+			const p = this.versions[v.parent];
+			if (p.damaged) continue;
+			const ck = `${p.id}>${v.id}`;
+			let r = this.removalCache.get(ck);
+			if (!r) {
+				try {
+					r = findRemovals(await store.getContent(p), await store.getContent(v));
+				} catch {
+					r = [];
+				}
+				this.removalCache.set(ck, r);
+				if (++work % 12 === 0) {
+					await new Promise((res) => window.setTimeout(res, 0));
+					if (token !== this.scanToken) return;
+				}
+			}
+			r.forEach((x, i) => out.push({ key: `${ck}#${i}`, fromPos: p.pos, atPos: v.pos, text: x.text, words: x.words, time: v.time }));
+		}
+		if (token !== this.scanToken) return;
+		const changed = out.map((x) => x.key).join() !== this.removed.map((x) => x.key).join();
+		this.removed = out;
+		if (changed) {
+			this.renderList();
+			this.markSelected();
+			this.travel?.update(this.travelCards(), this.travelRemoved());
+		}
+	}
+
+	private travelRemoved(): TravelRemoved[] {
+		const cards = this.travelCards();
+		const cardOf = new Map<number, number>();
+		cards.forEach((c, i) => c.versions.forEach((v) => cardOf.set(v.pos, i)));
+		return this.removed
+			.filter((r) => cardOf.has(r.atPos))
+			.map((r) => ({ key: r.key, card: cardOf.get(r.atPos)!, text: r.text, words: r.words, title: timeLabel(r.time) }));
+	}
+
+	/** Show the passage in Compare mode: it appears as removed text you can click to put back. */
+	private showRemoved(r: RemovedEntry): void {
+		this.mode = "current";
+		const v = this.versions[r.fromPos];
+		this.select({ pos: v.pos, basePos: v.parent, key: v.id }, { render: false });
+		void this.renderContent(false, true).then(() => {
+			const probe = r.text.slice(0, 40);
+			const i = this.changeEls.findIndex((el) => (el.querySelector("del")?.textContent ?? "").includes(probe));
+			if (i >= 0) this.focusChange(i, true);
+		});
+	}
+
+	/** Put a removed passage back where it was, keeping everything written since. */
+	private async putBack(r: { fromPos: number; text: string }): Promise<void> {
+		const path = this.notePath;
+		if (!path || !this.noteFile()) return;
+		try {
+			const before = await this.plugin.store.getContent(this.versions[r.fromPos]);
+			const cur = await this.plugin.readNote(path);
+			if (cur === null) return;
+			if (cur.includes(r.text)) {
+				new Notice("That passage is already in the note.");
+				return;
+			}
+			const pieces = diffTexts(before, cur);
+			const probe = r.text.slice(0, 40);
+			let idx = -1;
+			let h = -1;
+			let inHunk = false;
+			for (const p of pieces) {
+				if (p.type === "eq") {
+					inHunk = false;
+					continue;
+				}
+				if (!inHunk) {
+					inHunk = true;
+					h++;
+				}
+				if (p.type === "del" && p.text.includes(probe)) idx = h;
+			}
+			if (idx < 0) {
+				await navigator.clipboard.writeText(r.text);
+				new Notice("Couldn't find where it went, so it was copied to the clipboard instead.");
+				return;
+			}
+			const prev = await this.plugin.tracker.applyEdit(path, cur, revertHunk(pieces, idx), "Put back a removed passage");
+			undoNotice("Passage put back.", () => this.plugin.tracker.restoreContent(path, prev, "Took a passage out again"));
+			await this.reload();
+		} catch (e) {
+			new Notice(e instanceof Error ? e.message : String(e));
+		}
 	}
 
 	private items(): TimelineItem[] {
@@ -463,6 +577,8 @@ export class HistoryView extends ItemView {
 				if (item.kind === "named") this.renderRow(group, item.version, item.key, { named: true, multi });
 				else if (item.versions.length === 1) this.renderRow(group, item.versions[0], item.key, { multi });
 				else this.renderSession(group, item, multi);
+				const versionsHere = new Set((item.kind === "named" ? [item.version] : item.versions).map((v) => v.pos));
+				for (const r of this.removed.filter((x) => versionsHere.has(x.atPos))) this.renderRemovedRow(group, r);
 				const info = lanes?.get(item.key);
 				if (info) {
 					const added = Array.from(group.children).slice(before) as HTMLElement[];
@@ -543,6 +659,27 @@ export class HistoryView extends ItemView {
 			const kids = parent.createDiv({ cls: "vh-children" });
 			for (let i = s.versions.length - 1; i >= 0; i--) this.renderRow(kids, s.versions[i], s.versions[i].id, { child: true });
 		}
+	}
+
+	private renderRemovedRow(parent: HTMLElement, r: RemovedEntry): void {
+		const row = parent.createDiv({ cls: "vh-item vh-removed", attr: { "data-key": r.key, role: "option", tabindex: "-1" } });
+		setIcon(row.createDiv({ cls: "vh-gutter" }), "corner-down-right");
+		const text = row.createDiv({ cls: "vh-item-text" });
+		const snippet = r.text.replace(/\s+/g, " ");
+		text.createDiv({ cls: "vh-item-title vh-removed-text", text: `“${snippet.length > 70 ? snippet.slice(0, 70) + "…" : snippet}”` });
+		text.createDiv({ cls: "vh-item-meta", text: `Removed at ${timeLabel(r.time)} · ${plural(r.words, "word")}` });
+		row.addEventListener("click", () => {
+			this.showRemoved(r);
+			this.listEl.querySelectorAll(".vh-item.is-selected").forEach((x) => x.removeClass("is-selected"));
+			row.addClass("is-selected");
+		});
+		row.addEventListener("contextmenu", (e) => {
+			e.preventDefault();
+			const menu = new Menu();
+			if (this.noteFile()) menu.addItem((i) => i.setTitle("Put back into the note").setIcon("undo-2").onClick(() => void this.putBack(r)));
+			menu.addItem((i) => i.setTitle("Copy passage").setIcon("copy").onClick(() => void this.copy(r.text)));
+			menu.showAtMouseEvent(e);
+		});
 	}
 
 	private markSelected(scroll = false): void {
@@ -668,8 +805,30 @@ export class HistoryView extends ItemView {
 		}
 		this.contentEl.addClass("is-traveling");
 		let restoring = false;
+		const settings = this.plugin.settings;
+		const persist = () => void this.plugin.saveSettings();
 		this.travel = new TimeTravel(this.contentEl, {
 			noteName: this.noteName(),
+			speed: () => settings.replaySpeed,
+			setSpeed: (n) => {
+				settings.replaySpeed = n;
+				persist();
+			},
+			skipPauses: () => settings.skipPauses,
+			setSkipPauses: (b) => {
+				settings.skipPauses = b;
+				persist();
+			},
+			view: () => settings.travelView,
+			setView: (v) => {
+				settings.travelView = v;
+				persist();
+			},
+			onPutBack: (r) => {
+				const entry = this.removed.find((x) => x.key === r.key);
+				if (entry) void this.putBack(entry);
+			},
+			onCopy: (t) => void this.copy(t),
 			getContent: (v) => this.plugin.store.getContent(v),
 			getTyping: (v) => this.plugin.store.getTyping(v),
 			replayMode: () => this.plugin.settings.replay,
@@ -691,7 +850,7 @@ export class HistoryView extends ItemView {
 				this.contentEl.focus({ preventScroll: true });
 			},
 		});
-		this.travel.open(cards, index);
+		this.travel.open(cards, this.travelRemoved(), index);
 	}
 
 	private closeTravel(animate: boolean, _card?: TravelCard): void {

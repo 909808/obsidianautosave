@@ -17,6 +17,7 @@ Open it from the clock button on any note, the **Saved** indicator in the status
 - **Compare** shows how an old version differs from your note now. **Click any single change to undo just that part.**
 - **Read** shows the version as formatted text.
 - **Restore** never overwrites anything. Your current text is saved first, the old version becomes the current one, and everything after it stays intact as a **branch**. Undoing a restore makes that branch current again.
+- **Removed passages:** paragraphs you wrote and later deleted show up in the list under the moment they disappeared. Click one to see it, or right-click to **Put back into the note**.
 - **The ⋯ menu** lets you:
   - name a version
   - copy its text
@@ -26,21 +27,24 @@ Open it from the clock button on any note, the **Saved** indicator in the status
 
 ## Time Travel
 
-Press **Time Travel** (or `T`).
+Press **Time Travel** (or `T`). Every moment in the note's life becomes a card on a coloured band: green in light mode, purple in dark mode.
 
-- **The field.** Each moment is a panel standing on a faint checkered floor. The past runs back to the left and later moments fold back to the right, so the moment you're on is always nearest you. Branches sit on their own rows further back, like parallel timelines.
-- **Move through time.**
+- **Two views, one at a time:**
+  - **Flat** is a top-down overview of the band. Branches bend off onto their own rows, and a quiet **Now** strip crosses them all.
+  - **3D** tilts the field: cards rise off the band and face you, with the past stepping back behind.
+  - Switching between them moves the camera; nothing is redrawn from scratch.
+- **Moving through time:**
   - Drag the field (it keeps your momentum), scroll, or use the arrow keys.
-  - Click any panel to go to it.
-  - Drag along the **Timeline** on the right, which draws your branches as lanes.
-  - The scene leans slightly toward your cursor.
-- **The live view.** When you stop on a moment, its panel drops down and opens into a large reader that replays how that text was typed, key by key, at your real speed.
-  - **Kept text:** what you typed and kept gets a soft underline.
-  - **Removed text:** what you typed and later deleted is tinted red, and fades out where you deleted it.
-  - **Controls:** a live words-per-minute readout, `Space` to pause, and **Restore** to bring the moment back.
-- **Threads.** Thin lines run through the panels, following paragraphs of your current note back to when they first appeared. A thread ends where that text wasn't written yet, and it splits off with a branch.
+  - Click any card, or click the **Timeline** on the right (it shows branches as lanes).
+  - Jumping several moments or onto a branch pulls the camera back over the field, sweeps across, and dives into the card. Single steps just glide.
+- **Live typing:** the card you're on replays how it was typed, key by key, in real time, with deleted text folding closed as it goes.
+  - The gear on the card opens speed options (1× to 8×) and *Skip long pauses*.
+  - `Space` pauses, and **Restore** brings that moment back.
+- **Removed passages:** a paragraph you wrote and later deleted hangs off the moment it was removed as its own card, with **Put back** to return it to your note.
 
-The regular history view never animates. Replay only happens in Time Travel. You can set it to loop, play once, or wait for you to press play.
+The regular history view never animates. Replay only happens in Time Travel.
+
+![Time Travel, flat](docs/time-travel-flat-dark.png)
 
 ## Safety net
 
@@ -83,6 +87,7 @@ To protect notes you haven't edited yet, run **Snapshot every note** once from t
 | `[` / `]` | previous / next change | |
 | `T` | open Time Travel | |
 | Space | | pause / play typing |
+| Drag / scroll | | move through time |
 | Esc | | back to history |
 
 ## For developers

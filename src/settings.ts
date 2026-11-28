@@ -28,6 +28,12 @@ export interface VHSettings {
 	recordTyping: boolean;
 	/** how Time Travel plays typing back */
 	replay: "loop" | "once" | "off";
+	/** playback speed (1 = the real speed you typed at) */
+	replaySpeed: number;
+	/** shorten long pauses during playback */
+	skipPauses: boolean;
+	/** Time Travel camera */
+	travelView: "flat" | "3d";
 }
 
 export const DEFAULT_SETTINGS: VHSettings = {
@@ -46,6 +52,9 @@ export const DEFAULT_SETTINGS: VHSettings = {
 	collapseUnchanged: false,
 	recordTyping: true,
 	replay: "loop",
+	replaySpeed: 1,
+	skipPauses: true,
+	travelView: "3d",
 };
 
 export function parseExtensions(s: string): string[] {

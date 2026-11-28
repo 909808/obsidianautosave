@@ -105,3 +105,19 @@ describe("words + hash + format", () => {
 		expect(r[3]).toBe("skip");
 	});
 });
+
+import { findRemovals } from "../src/core/removed";
+
+describe("removed passages", () => {
+	const para = "It came as three short flashes from the far side of the bay, where no lighthouse had ever stood.";
+	it("finds a deleted paragraph", () => {
+		const r = findRemovals(`Intro line.\n\n${para}\n\nOutro line.`, "Intro line.\n\nOutro line.");
+		expect(r.length).toBe(1);
+		expect(r[0].text).toBe(para);
+	});
+	it("ignores typo fixes, rewrites and moves", () => {
+		expect(findRemovals("The lamp had not been lit in elevn years.", "The lamp had not been lit in eleven years.")).toEqual([]);
+		expect(findRemovals(`A.\n${para}`, `A.\nIt came as three long flashes from the near side of the harbour, where a lighthouse had always stood.`)).toEqual([]);
+		expect(findRemovals(`${para}\n\nB.`, `B.\n\n${para}`)).toEqual([]);
+	});
+});
