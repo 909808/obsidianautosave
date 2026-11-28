@@ -461,6 +461,7 @@
 
 .vh-view,
 .vh-search-modal {
+	--vh-del-rgb: var(--color-red-rgb);
 	--vh-accent-rgb: 46, 158, 108;
 	--vh-ink-rgb: 0, 0, 0;
 }
@@ -527,6 +528,55 @@
 	color: inherit;
 	background: rgba(var(--vh-accent-rgb), 0.28);
 	border-radius: 2px;
+}
+/* filters: All · Cut · In the note */
+.vh-chips {
+	flex: none;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 8px 2px 6px;
+}
+.vh-chips:empty {
+	display: none;
+}
+.vh-chips button.vh-chip {
+	height: 24px;
+	padding: 0 10px;
+	border-radius: 999px;
+	font-size: var(--font-ui-smaller);
+	font-weight: 500;
+	color: var(--text-muted);
+	background: transparent;
+	box-shadow: none;
+	border: 1px solid var(--background-modifier-border);
+	font-variant-numeric: tabular-nums;
+	cursor: pointer;
+}
+.vh-chips button.vh-chip:hover {
+	color: var(--text-normal);
+}
+.vh-chips button.vh-chip.is-active {
+	color: var(--text-normal);
+	background: rgba(var(--vh-accent-rgb), 0.14);
+	border-color: rgba(var(--vh-accent-rgb), 0.45);
+}
+/* a result's life: when it was written, and when it went */
+.vh-hit-life {
+	margin-top: 3px;
+	font-size: 11px;
+	color: var(--text-faint);
+	font-variant-numeric: tabular-nums;
+}
+.vh-hit.is-cut .vh-hit-life,
+.vh-hit.is-unsaved .vh-hit-life,
+.vh-search-row.is-cut .vh-hit-life,
+.vh-search-row.is-unsaved .vh-hit-life {
+	color: rgba(var(--vh-del-rgb), 0.85);
+}
+.vh-hit .vh-hit-snippet {
+	margin-top: 0;
+	color: var(--text-normal);
 }
 .vh-hit-tag {
 	margin-left: 6px;
@@ -999,14 +1049,6 @@
 .vh-graph-dot.is-looking {
 	fill: rgba(var(--vh-accent-rgb), 0.55);
 }
-.vh-graph-dot.is-named {
-	fill: var(--vh-field);
-	stroke: rgba(var(--vh-ink-rgb), 0.5);
-	stroke-width: 2px;
-}
-.vh-graph-dot.is-named.is-line {
-	stroke: rgb(var(--vh-accent-rgb));
-}
 .vh-graph-dot.is-now {
 	stroke: rgba(var(--vh-accent-rgb), 0.35);
 	stroke-width: 4px;
@@ -1055,9 +1097,6 @@
 }
 .vh-graph-info:empty {
 	display: none;
-}
-.vh-graph-name {
-	font-weight: 600;
 }
 .vh-graph-meta {
 	font-size: var(--font-ui-smaller);

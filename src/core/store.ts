@@ -1,4 +1,3 @@
-import { ACTIVITY_DIR } from "./activity";
 import { applyDelta, deltaCost, makeDelta } from "./delta";
 import {
 	FORMAT_VERSION,
@@ -604,9 +603,9 @@ export class HistoryStore {
 				}
 				out.push({ path: dir.slice(this.root.length + 1), lastModified, segments: segs.length, bytes });
 			}
-			for (const d of l.folders) if (d !== activityDir) await walk(d);
+			// the activity log and search indexes live in dot-folders at the top: they aren't notes
+			for (const d of l.folders) if (!(dir === this.root && baseName(d).startsWith("."))) await walk(d);
 		};
-		const activityDir = joinPath(this.root, ACTIVITY_DIR);
 		await walk(this.root);
 		return out;
 	}

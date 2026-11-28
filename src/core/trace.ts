@@ -16,7 +16,7 @@ import type { TypingRecording } from "./typing";
 const dmp = new DiffMatchPatch();
 dmp.Diff_Timeout = 1;
 
-interface Run {
+export interface TraceRun {
 	text: string;
 	/** written during this stretch (not in the text it started from) */
 	added: boolean;
@@ -30,13 +30,38 @@ const WORD = /[\p{L}\p{N}'’]+/gu;
 export const countCutWords = (t: string) => (t.match(WORD) ?? []).length;
 
 export class Trace {
-	private runs: Run[];
+	private runs: TraceRun[];
 	private edits = 0;
 	/** edits that replaced text (deleted some and wrote something in its place) */
 	private replaced = new Set<number>();
 
 	constructor(base: string) {
 		this.runs = base ? [{ text: base, added: false, del: 0 }] : [];
+	}
+
+	/** how many edits so far (each edit has an id, 1, 2, 3… in the order they happened) */
+	get editCount(): number {
+		return this.edits;
+	}
+
+	/** Every piece of text, in place: what's there now, and everything deleted along the way. */
+	allRuns(): readonly TraceRun[] {
+		this.compact();
+		return this.runs;
+	}
+
+	/** For saving and loading (the search index keeps a note's whole trace). */
+	exportState(): { runs: TraceRun[]; edits: number; replaced: number[] } {
+		this.compact();
+		return { runs: this.runs, edits: this.edits, replaced: [...this.replaced] };
+	}
+
+	static fromState(st: { runs: TraceRun[]; edits: number; replaced: number[] }): Trace {
+		const t = new Trace("");
+		t.runs = st.runs;
+		t.edits = st.edits;
+		t.replaced = new Set(st.replaced);
+		return t;
 	}
 
 	/** the text as it stands now */
@@ -160,7 +185,7 @@ export class Trace {
 	}
 
 	private compact(): void {
-		const out: Run[] = [];
+		const out: TraceRun[] = [];
 		for (const r of this.runs) {
 			if (!r.text) continue;
 			const last = out[out.length - 1];

@@ -5,10 +5,10 @@ import { Tracker } from "./tracker";
 import { HistoryState, HistoryView, VIEW_TYPE_HISTORY } from "./ui/HistoryView";
 import { SearchAllModal } from "./ui/SearchAllModal";
 import { ActivityTracker } from "./activity";
-import { TextPromptModal } from "./ui/modals";
 import { VHSettingTab } from "./ui/SettingsTab";
 import { StatusBar } from "./ui/StatusBar";
 import { NotificationCenter } from "./ui/NotificationCenter";
+import { SearchService } from "./searchService";
 import { TypingCapture } from "./typingCapture";
 
 const LS_DEVICE_ID = "autosave-version-history:device-id";
@@ -21,6 +21,8 @@ export default class VersionHistoryPlugin extends Plugin {
 	statusBar: StatusBar | null = null;
 	/** everything the plugin has to tell you, in one place (the status bar icon opens it) */
 	center!: NotificationCenter;
+	/** search over every note's whole life (see core/lifeindex.ts) */
+	search!: SearchService;
 	typing: TypingCapture | null = null;
 	/** how you work, for a future model (see src/core/activity.ts) */
 	activity: ActivityTracker | null = null;
@@ -47,6 +49,7 @@ export default class VersionHistoryPlugin extends Plugin {
 		this.registerEditorExtension(this.typing.extension());
 
 		this.center = new NotificationCenter(this);
+		this.search = new SearchService(this);
 		this.registerView(VIEW_TYPE_HISTORY, (leaf) => new HistoryView(leaf, this));
 		this.ribbonIcon = this.addRibbonIcon("history", "Version history", () => void this.openHistoryForActive());
 		this.refreshRibbonIcon();
@@ -60,6 +63,7 @@ export default class VersionHistoryPlugin extends Plugin {
 	onunload(): void {
 		this.center?.close();
 		void this.activity?.stop();
+		void this.search?.flush();
 		void this.tracker.flushAll();
 		for (const el of this.headerButtons.values()) el.remove();
 		this.headerButtons.clear();
@@ -72,7 +76,12 @@ export default class VersionHistoryPlugin extends Plugin {
 		this.activity.register();
 
 		this.registerEvent(vault.on("modify", (f) => tracker.onModify(f)));
-		this.registerEvent(vault.on("rename", (f, old) => void tracker.onRename(f, old)));
+		this.registerEvent(
+			vault.on("rename", (f, old) => {
+				void tracker.onRename(f, old);
+				this.search.onRename(f, old);
+			})
+		);
 		this.registerEvent(vault.on("delete", (f) => tracker.onDelete(f)));
 		this.registerEvent(workspace.on("editor-change", (_e, info) => tracker.onEditorChange(info.file ?? null)));
 		this.registerEvent(
@@ -89,6 +98,7 @@ export default class VersionHistoryPlugin extends Plugin {
 				tasks.add(async () => {
 					await tracker.flushAll();
 					await this.activity?.stop();
+					await this.search.flush();
 				});
 			})
 		);
@@ -151,46 +161,6 @@ export default class VersionHistoryPlugin extends Plugin {
 			icon: "search",
 			callback: () => this.openSearch(),
 		});
-
-		this.addCommand({
-			id: "save-version-now",
-			name: "Save a version now…",
-			icon: "save",
-			checkCallback: (checking) => {
-				const f = activeTracked();
-				if (!f) return false;
-				if (!checking) {
-					new TextPromptModal(this.app, {
-						title: "Save a version now",
-						description: "Give it a name to find it easily later, or leave it blank.",
-						placeholder: "Name (optional), e.g. Draft 3",
-						cta: "Save",
-						onSubmit: (name) => void this.saveNow(f, name),
-					}).open();
-				}
-				return true;
-			},
-		});
-	}
-
-	/** Save the note as it is right now, named or not. */
-	private async saveNow(f: TFile, name: string): Promise<void> {
-		try {
-			const v = name ? await this.tracker.saveNamed(f.path, name) : await this.tracker.capture(f.path, { source: "manual" });
-			if (!v) {
-				this.center.add({ kind: "info", title: "Nothing changed since the last version", path: f.path });
-				return;
-			}
-			if (name) this.activity?.emit("name", { p: f.path, v: v.id, name });
-			this.center.add({
-				kind: "done",
-				title: name ? `Saved “${name}”` : "Saved a version",
-				path: f.path,
-				actions: [{ label: "History", run: () => this.openHistory(f.path) }],
-			});
-		} catch (e) {
-			this.center.error(`Couldn't save the version: ${e instanceof Error ? e.message : e}`, f.path);
-		}
 	}
 
 	openSearch(): void {
@@ -335,8 +305,8 @@ export default class VersionHistoryPlugin extends Plugin {
 		await this.openHistory(f.path);
 	}
 
-	/** Open a note's history; optionally searching it for `query`, at version `version`. */
-	async openHistory(path: string, opts: { query?: string; version?: string } = {}): Promise<void> {
+	/** Open a note's history; optionally searching it for `query`, at version `version` (and result `at`). */
+	async openHistory(path: string, opts: { query?: string; version?: string; at?: number } = {}): Promise<void> {
 		// make sure the very latest text is in history before showing it
 		if (this.settings.enabled && this.app.vault.getAbstractFileByPath(path) instanceof TFile) {
 			await this.tracker.capture(path);

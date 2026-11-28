@@ -150,6 +150,18 @@ export function buildVersions(all: VersionMeta[], opts: { linear?: boolean } = {
 	return { versions: out, branches };
 }
 
+/**
+ * The versions the history view shows: names given in older versions of the
+ * plugin are ignored (a version is just its time), in time order, or
+ * (`tree`) following restores.
+ */
+export function historyVersions(all: VersionMeta[], tree = false): TimelineVersion[] {
+	return buildVersions(
+		all.map((v) => (v.name ? { ...v, name: undefined } : v)),
+		{ linear: !tree }
+	).versions;
+}
+
 /** Back-compat helper used by tests: versions only. */
 export function visibleVersions(all: VersionMeta[]): TimelineVersion[] {
 	return buildVersions(all).versions;

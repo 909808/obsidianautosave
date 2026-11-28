@@ -534,17 +534,6 @@ export class Tracker extends Events {
 		return file;
 	}
 
-	/** Name the current text of a note as a version ("Draft 2"). */
-	saveNamed(path: string, name: string): Promise<VersionMeta | null> {
-		return this.lock(path, () => this.captureInner(path, { source: "manual", name, force: true }));
-	}
-
-	setLabel(path: string, v: VersionMeta, name: string | null): Promise<void> {
-		return this.lock(path, () => this.store.setLabel(path, v, name)).then(() => {
-			this.trigger("version", path, v);
-		});
-	}
-
 	/** Take a first snapshot of every note that has no history yet. */
 	async snapshotAll(onProgress: (done: number, total: number) => void): Promise<number> {
 		const max = this.settings.maxFileSizeKB * 1024;

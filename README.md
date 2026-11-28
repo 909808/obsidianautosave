@@ -13,7 +13,8 @@ Click the **status bar icon** (bottom right) and choose **History**, or run **Op
 - **Compare** shows how a version differs from your note now. Click any change to undo just that part.
 - **Read** shows the version formatted.
 - **Restore** makes an old version your note again. Whatever you write next grows from there as a new branch, and the line you left stays in the tree. Your current text is saved first, so you can undo it.
-- **⋯ menu:** name a version, copy its text, hide unchanged text, show named versions only.
+- **⋯ menu:** copy a version's text, hide unchanged text.
+- **Versions are just times,** like Word's. A note's name is its file name.
 
 ## The status bar icon
 
@@ -26,7 +27,7 @@ The icon at the bottom right shows that your note is saved. It never changes siz
   - saves and errors
 - **Nothing pops up** except errors. When there's something new, the icon gets a small dot instead (red for warnings and errors).
 
-**Three commands:** **Open version history for this note**, **Search history** and **Save a version now…**.
+**Two commands:** **Open version history for this note** and **Search history**. There's no "save" command: everything is saved as you write.
 
 **Settings** come in three groups:
 
@@ -66,11 +67,20 @@ Delete freely. Whatever you delete stays in the history, struck through where it
 
 ## Search
 
-**Search history** (top of the list, or `/`) searches every version of the note. That includes what you deleted, and text you typed and deleted before it was ever saved. Each result opens the version that had it, with the match highlighted.
+Search reads everything a note has ever said, not just what's in it now. That includes text you cut, and text you typed and deleted before it was ever saved. Every result says what happened to it:
+
+- *In the note · written Nov 3, 9:14 PM*
+- *Cut Nov 5, 4:31 PM · written Nov 3, 9:14 PM*
+- *Typed and deleted Nov 3, 9:14 PM · never saved*
+
+Filter with **All**, **Cut** or **In the note**. Clicking a result opens the moment it's about: the note now, or the save where it was cut, struck through where it was and highlighted. From there you can put it back or copy it.
+
+- **In one note:** the search box at the top of the version list (or `/`).
+- **In every note:** **Search history** from the command palette, or **Search** in the notification center. Deleted notes are included.
+
+Search is fast even across years of notes. Each note keeps a search index (its whole life, written once and updated a save at a time) in `.version-history/.index`. It's rebuilt automatically if it's ever missing, so it's safe to delete.
 
 ![Search](docs/search-dark.png)
-
-**Search version history (all notes)** from the command palette does the same across every note, including deleted ones.
 
 ![Search all notes](docs/search-all-dark.png)
 
@@ -86,7 +96,6 @@ Delete freely. Whatever you delete stays in the history, struck through where it
   - where each new note came from, including the line that linked to it
   - where pasted text was copied from
   - what you looked up in history and what you took back from it
-- **Named versions:** **Save a version now…** in the command palette saves the note as it is, with a name if you give one (*Draft 3*, *Finished*), so the record shows where each draft began and where you stopped.
 
 Nothing outside Obsidian is recorded, only notes AutoSave tracks are ever named, and images, PDFs and videos are never copied. Typing adds about 1–2 KB per minute and activity a few KB a day; both can be turned off in settings.
 

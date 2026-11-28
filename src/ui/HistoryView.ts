@@ -2,15 +2,16 @@ import { Component, ItemView, MarkdownRenderer, MarkdownView, Menu, Notice, TFil
 import type VersionHistoryPlugin from "../main";
 import type { ViewMode } from "../settings";
 import type { NoteHistory } from "../core/store";
-import { DayGroup, SessionItem, TimelineItem, TimelineVersion, buildTimeline, buildVersions } from "../core/timeline";
+import { DayGroup, SessionItem, TimelineItem, TimelineVersion, buildTimeline, historyVersions } from "../core/timeline";
 import { Hunk, Piece, diffStats, diffTexts, newText, revertHunk } from "../core/textdiff";
 import { Trace, buildTrace, countCutWords, countCuts, hunkOffsets, mapOffset } from "../core/trace";
-import { queryPattern, searchHistory, SearchHit } from "../core/search";
+import { queryPattern } from "../core/search";
+import type { LifeHit } from "../core/lifeindex";
+import { lifeLine, openPosOf } from "./lifeLine";
 import { clipHash } from "../core/activity";
 import { renderDiff } from "./diffRender";
 import { HistoryGraph } from "./HistoryGraph";
 import { buildGraph, dotOfVersion, GraphDot } from "../core/graph";
-import { TextPromptModal } from "./modals";
 import { icon as setIcon } from "./icons";
 import { dayLabel, formatCount, plural, timeLabel, whenLabel } from "../time";
 
@@ -24,6 +25,8 @@ export interface HistoryState {
 	query?: string;
 	/** select this version (id) */
 	version?: string;
+	/** and this search result in it (its place, from a search) */
+	at?: number;
 }
 
 interface Selection {
@@ -48,7 +51,6 @@ export class HistoryView extends ItemView {
 	private followLatest = true;
 	private mode: ViewMode;
 	private collapse: boolean;
-	private namedOnly = false;
 	private expanded = new Set<string>();
 	private loadToken = 0;
 	private renderToken = 0;
@@ -74,10 +76,13 @@ export class HistoryView extends ItemView {
 
 	// search
 	private query = "";
-	private hits: SearchHit[] | null = null;
+	private hits: LifeHit[] | null = null;
+	/** which results to list: all, only what was cut, only what's in the note now */
+	private hitFilter: "all" | "cut" | "current" = "all";
 	private searchToken = 0;
-	private typedHit: SearchHit | null = null;
+	private typedHit: LifeHit | null = null;
 	private pendingVersion: string | null = null;
+	private pendingAt: number | null = null;
 
 	private restoreBtn!: HTMLButtonElement;
 	private modeButtons = new Map<ViewMode, HTMLElement>();
@@ -131,6 +136,7 @@ export class HistoryView extends ItemView {
 			if (this.searchEl) this.searchEl.value = st.query;
 		}
 		if (typeof st.version === "string") this.pendingVersion = st.version;
+		this.pendingAt = typeof st.at === "number" ? st.at : null;
 		if (typeof st.path === "string" && st.path !== this.notePath) {
 			this.notePath = st.path;
 			this.sel = null;
@@ -292,8 +298,8 @@ export class HistoryView extends ItemView {
 		}
 		if (token !== this.loadToken || path !== this.notePath) return;
 		this.history = h;
-		this.versions = buildVersions(h.versions, { linear: true }).versions;
-		this.tree = buildVersions(h.versions).versions;
+		this.versions = historyVersions(h.versions);
+		this.tree = historyVersions(h.versions, true);
 		this.graphDots = [];
 		this.days = buildTimeline(this.versions, this.plugin.settings.sessionGapMinutes * 60_000);
 		this.updateTabTitle();
@@ -429,10 +435,13 @@ export class HistoryView extends ItemView {
 		this.contentEl.removeClass("is-empty");
 		if (this.pendingVersion) {
 			const v = this.versions.find((x) => x.id === this.pendingVersion);
+			const at = this.pendingAt;
 			this.pendingVersion = null;
+			this.pendingAt = null;
 			if (v) {
-				const row = this.hits ? this.hitKey(this.hits.find((h) => h.pos === v.pos && !h.typed)) : null;
-				this.select({ pos: v.pos, basePos: v.pos - 1, key: row ?? v.id });
+				const hit = this.hits?.find((h) => h.at === at) ?? this.hits?.find((h) => this.openPos(h) === v.pos);
+				if (hit) this.openHit(hit);
+				else this.select({ pos: v.pos, basePos: v.pos - 1, key: v.id });
 				return;
 			}
 		}
@@ -476,7 +485,6 @@ export class HistoryView extends ItemView {
 	onPaneMenu(menu: Menu, source: string): void {
 		const v = this.sel ? this.versions[this.sel.pos] : null;
 		if (v) {
-			menu.addItem((i) => i.setTitle(v.name ? "Rename version…" : "Name this version…").setIcon("bookmark").onClick(() => this.nameVersion(v)));
 			menu.addItem((i) => i.setTitle("Copy text").setIcon("copy").onClick(() => void this.copyVersion(v)));
 		}
 		menu.addItem((i) => i.setTitle("Open note").setIcon("file-text").onClick(() => void this.openNote()));
@@ -491,16 +499,6 @@ export class HistoryView extends ItemView {
 					this.plugin.settings.collapseUnchanged = this.collapse;
 					void this.plugin.saveSettings();
 					void this.renderContent(false);
-				})
-		);
-		menu.addItem((i) =>
-			i
-				.setTitle("Named versions only")
-				.setChecked(this.namedOnly)
-				.onClick(() => {
-					this.namedOnly = !this.namedOnly;
-					this.renderList();
-					this.markSelected();
 				})
 		);
 		menu.addSeparator();
@@ -557,7 +555,7 @@ export class HistoryView extends ItemView {
 		const multi = (this.history?.devices.length ?? 0) > 1;
 		let any = false;
 		for (const day of this.days) {
-			const items = this.namedOnly ? day.items.filter((i) => i.kind === "named") : day.items;
+			const items = day.items;
 			if (!items.length) continue;
 			any = true;
 			const group = el.createDiv({ cls: "vh-group" });
@@ -568,7 +566,6 @@ export class HistoryView extends ItemView {
 				else this.renderSession(group, item, multi);
 			}
 		}
-		if (!any && this.versions.length) el.createDiv({ cls: "vh-list-empty", text: "No named versions yet." });
 	}
 
 	private renderRow(parent: HTMLElement, v: TimelineVersion, key: string, opts: { named?: boolean; child?: boolean; multi?: boolean }): void {
@@ -677,8 +674,6 @@ export class HistoryView extends ItemView {
 				this.select({ pos: v.pos, basePos: v.pos - 1, key: v.id });
 			})
 		);
-		menu.addItem((i) => i.setTitle(v.name ? "Rename version…" : "Name this version…").setIcon("bookmark").onClick(() => this.nameVersion(v)));
-		if (v.name) menu.addItem((i) => i.setTitle("Remove name").setIcon("bookmark-minus").onClick(() => void this.setName(v, null)));
 		menu.addSeparator();
 		menu.addItem((i) => i.setTitle("Copy text").setIcon("copy").onClick(() => void this.copyVersion(v)));
 		menu.showAtMouseEvent(e);
@@ -759,7 +754,7 @@ export class HistoryView extends ItemView {
 	}
 
 	/** What a dot's row in the tree says. */
-	private dotLabel(d: GraphDot): { day: string; time: string; meta: string; name?: string } {
+	private dotLabel(d: GraphDot): { day: string; time: string; meta: string } {
 		const first = d.versions[0];
 		const last = d.versions[d.versions.length - 1];
 		const a = timeLabel(first.time);
@@ -771,22 +766,27 @@ export class HistoryView extends ItemView {
 			const from = `went back to ${moment0(first.forkOf.time) === moment0(first.time) ? timeLabel(first.forkOf.time) : whenLabel(first.forkOf.time)}`;
 			meta = d.versions.length > 1 ? `${from} · ${words}` : from;
 		}
-		return { day: dayLabel(localDay(first.time)), time: a === b ? a : `${a} – ${b}`, meta, name: last.name };
+		return { day: dayLabel(localDay(first.time)), time: a === b ? a : `${a} – ${b}`, meta };
 	}
 
 	// ─────────────────────────── search ───────────────────────────
 
-	private hitKey(h: SearchHit | undefined): string | null {
-		return h ? `hit:${h.pos}:${h.typed ? "t" : "s"}:${h.firstPos}:${h.snippet.match}` : null;
+	private hitKey(h: LifeHit): string {
+		return `hit:${this.openPos(h)}:${h.state}:${h.at}`;
 	}
 
-	/** Search every version of this note, and what was typed and deleted between saves. */
+	/** The version a result opens: the note now, or the save where it was cut (it shows there, struck through). */
+	private openPos(h: LifeHit): number {
+		return openPosOf(h, this.versions);
+	}
+
+	/** Search this note's whole life: what's in it now, what was cut, and what was typed and deleted between saves. */
 	private async runSearch(): Promise<void> {
 		const token = ++this.searchToken;
 		const q = this.query.trim();
-		const on = q.length >= 2 && this.versions.length > 0;
+		const on = q.length >= 2 && this.versions.length > 0 && !!this.notePath;
 		this.contentEl.toggleClass("is-searching", on);
-		if (!on) {
+		if (!on || !this.notePath) {
 			const was = !!this.hits;
 			this.hits = null;
 			this.typedHit = null;
@@ -797,62 +797,67 @@ export class HistoryView extends ItemView {
 			this.highlight();
 			return;
 		}
-		const store = this.plugin.store;
-		const vs = this.versions;
-		const hits = await searchHistory(
-			{
-				count: vs.length,
-				text: async (p) => {
-					try {
-						return await store.getContent(vs[p]);
-					} catch {
-						return null;
-					}
-				},
-				hasTyping: (p) => !!vs[p].typing,
-				typing: (p) => store.getTyping(vs[p]),
-			},
-			q,
-			{
-				pause: async () => {
-					await new Promise((r) => window.setTimeout(r, 0));
-					return token === this.searchToken;
-				},
-			}
-		);
-		if (token !== this.searchToken) return;
-		this.hits = hits;
-		this.plugin.activity?.searched(q, "note", this.notePath, hits.length);
+		if (!this.hits) {
+			this.listEl.empty();
+			this.listEl.createDiv({ cls: "vh-list-empty", text: "Searching…" });
+		}
+		const res = await this.plugin.search.searchNote(this.notePath, q, this.versions, async () => {
+			await new Promise((r) => window.setTimeout(r, 0));
+			return token === this.searchToken;
+		});
+		if (token !== this.searchToken || !res) return;
+		this.hits = res.hits;
+		this.plugin.activity?.searched(q, "note", this.notePath, res.hits.length);
 		this.renderList();
 		this.markSelected();
 		this.highlight();
 	}
 
-	private renderHits(hits: SearchHit[]): void {
+	private renderHits(hits: LifeHit[]): void {
 		const el = this.listEl;
 		el.empty();
-		if (!hits.length) {
-			el.createDiv({ cls: "vh-list-empty", text: "Nothing found" });
+		const cut = hits.filter((h) => h.state !== "current");
+		const cur = hits.filter((h) => h.state === "current");
+		// filters: everything, only what was cut, only what's in the note now
+		const chips = el.createDiv({ cls: "vh-chips" });
+		const chip = (f: "all" | "cut" | "current", label: string, n: number) => {
+			const c = chips.createEl("button", { cls: "vh-chip", text: `${label} ${n}` });
+			c.toggleClass("is-active", this.hitFilter === f);
+			c.addEventListener("click", () => {
+				this.hitFilter = f;
+				this.renderHits(hits);
+				this.markSelected();
+			});
+		};
+		chip("all", "All", hits.length);
+		chip("cut", "Cut", cut.length);
+		chip("current", "In the note", cur.length);
+		const shown = this.hitFilter === "cut" ? cut : this.hitFilter === "current" ? cur : hits;
+		if (!shown.length) {
+			el.createDiv({ cls: "vh-list-empty", text: hits.length ? "None here" : "Nothing found" });
 			return;
 		}
-		for (const h of hits) {
-			const v = this.versions[h.pos];
-			const key = this.hitKey(h)!;
-			const row = el.createDiv({ cls: "vh-item vh-hit", attr: { "data-key": key, role: "option", tabindex: "-1" } });
+		for (const h of shown) {
+			const key = this.hitKey(h);
+			const row = el.createDiv({ cls: `vh-item vh-hit is-${h.state}`, attr: { "data-key": key, role: "option", tabindex: "-1" } });
 			row.createDiv({ cls: "vh-gutter" });
 			const text = row.createDiv({ cls: "vh-item-text" });
-			const title = text.createDiv({ cls: "vh-item-title", text: whenLabel(v.time) });
-			if (h.typed || !h.current) title.createSpan({ cls: "vh-hit-tag", text: h.typed ? "deleted before saving" : "deleted" });
 			const snip = text.createDiv({ cls: "vh-hit-snippet" });
 			snip.appendText(h.snippet.before);
 			snip.createEl("mark", { text: h.snippet.match });
 			snip.appendText(h.snippet.after);
-			row.addEventListener("click", () => {
-				this.typedHit = h.typed ? h : null;
-				this.plugin.activity?.emit("hopen", { p: this.notePath, v: v.id, q: this.query.trim(), scope: "note", ...(h.typed ? { typed: true } : {}) });
-				this.select({ pos: h.pos, basePos: h.pos - 1, key });
-			});
+			text.createDiv({ cls: "vh-hit-life", text: lifeLine(h, this.versions) });
+			row.addEventListener("click", () => this.openHit(h));
 		}
+	}
+
+	private openHit(h: LifeHit): void {
+		const pos = this.openPos(h);
+		const v = this.versions[pos];
+		if (!v) return;
+		this.typedHit = h.state === "unsaved" ? h : null;
+		this.plugin.activity?.emit("hopen", { p: this.notePath, v: v.id, q: this.query.trim(), scope: "note", state: h.state });
+		this.select({ pos, basePos: pos - 1, key: this.hitKey(h) });
 	}
 
 	/** Mark the search in what's on screen, and bring the first one into view. */
@@ -863,14 +868,15 @@ export class HistoryView extends ItemView {
 		const re = this.hits ? queryPattern(this.query) : null;
 		if (!re) return;
 		const typed = this.typedHit;
-		if (typed?.text && this.sel?.pos === typed.pos) {
+		if (typed && this.sel?.pos === this.openPos(typed)) {
 			const box = createDiv({ cls: "vh-typed" });
 			const head = box.createDiv({ cls: "vh-typed-head" });
 			head.createSpan({ text: "Deleted before it was saved" });
 			const copy = head.createEl("button", { cls: "clickable-icon", attr: { "aria-label": "Copy" } });
 			setIcon(copy, "copy");
-			copy.addEventListener("click", () => void this.copy(typed.text ?? "", this.versions[typed.pos]));
-			box.createDiv({ cls: "vh-typed-text", text: typed.text.trim() });
+			const said = `${typed.snippet.before}${typed.snippet.match}${typed.snippet.after}`.replace(/^…|…$/g, "").trim();
+			copy.addEventListener("click", () => void this.copy(said, this.versions[this.openPos(typed)]));
+			box.createDiv({ cls: "vh-typed-text", text: said });
 			this.docEl.prepend(box);
 		}
 		const all = new RegExp(re.source, "giu");
@@ -1072,7 +1078,6 @@ export class HistoryView extends ItemView {
 		for (const [mode, btn] of this.modeButtons) btn.toggleClass("is-active", mode === this.mode);
 		const prevScroll = this.scrollerEl.scrollTop;
 		const bits = [v.isLatest && this.noteFile() ? "Current version" : whenLabel(v.time), plural(v.words, "word")];
-		if (v.name) bits.unshift(`“${v.name}”`);
 		this.info = bits.join(" · ");
 
 		let text: string;
@@ -1249,28 +1254,6 @@ export class HistoryView extends ItemView {
 			await this.copy(await this.plugin.store.getContent(v), v);
 		} catch {
 			new Notice("This version is damaged and can't be copied.");
-		}
-	}
-
-	private nameVersion(v: TimelineVersion): void {
-		new TextPromptModal(this.app, {
-			title: v.name ? "Rename version" : "Name this version",
-			description: whenLabel(v.time),
-			placeholder: "First draft",
-			value: v.name ?? "",
-			cta: "Save",
-			onSubmit: (name) => void this.setName(v, name || null),
-		}).open();
-	}
-
-	private async setName(v: TimelineVersion, name: string | null): Promise<void> {
-		if (!this.notePath) return;
-		try {
-			await this.plugin.tracker.setLabel(this.notePath, v, name);
-			this.plugin.activity?.emit("name", { p: this.notePath, v: v.id, name });
-			await this.reload();
-		} catch (e) {
-			this.plugin.center.error(`Couldn't save the name: ${e instanceof Error ? e.message : e}`, this.notePath ?? undefined);
 		}
 	}
 

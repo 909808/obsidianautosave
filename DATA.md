@@ -15,7 +15,7 @@ A note's history, split into segments.
 | `h` | fingerprint of the version's exact text |
 | `w` | word count |
 | `s` | why it was saved: `edit`, `external` (sync or another app), `baseline` (the note before the first tracked change), `restore`, `manual` |
-| `n` | the version's name (*Draft 2*, *Finished*) |
+| `n` | a name given to the version by an older version of the plugin (no longer used) |
 | `m` | a short note (*Restored the version from …*) |
 | `f` | `[time, fingerprint]` of the version this one was restored from |
 | `r` | the typing that led to this version (below) |
@@ -60,8 +60,10 @@ How you work, day by day. Each line is `{"t": time, "e": event, ...}`.
 | `hview` | `p`, `v`, `mode` | you looked at a version in the history view (`changes`, `current` = compare, `preview` = read) |
 | `putback` | `p`, `v`, `len`, `h` | you put a cut passage back into the note |
 | `restore` / `revert` | `p`, `v` | you restored a version / undid one change |
-| `name` | `p`, `v`, `name` | you named a version |
-| `mark` | `p`, `kind`, `v`, `name` | you marked a new draft (`kind: "draft"`) or the piece as finished |
 | `dropped` | `n` | events that couldn't be written in time and were lost |
 
-`v` is a version id: `<segment file path>#<n>`, the version's position in that file. Version ids, fingerprints (`h`) and times let you join the two kinds of file.
+## 3. Search indexes: `.version-history/.index/<device>/<note path>.json`
+
+Made from the two above, to make search fast; safe to delete (they're rebuilt). Each holds a note's whole text history: `runs` is every piece of text the note ever had, in place, as `[text, written by edit, deleted by edit (0 = still there)]`, and `ev` maps each edit to the version it happened in.
+
+`v` is a version id: `<segment file path>#<n>`, the version's position in that file. Version ids, fingerprints (`h`) and times let you join them up.

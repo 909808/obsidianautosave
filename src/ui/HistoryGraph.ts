@@ -3,7 +3,7 @@ import { layoutTree, TreeLayout, type GraphDot } from "../core/graph";
 /** What the tree needs from the history view. */
 export interface GraphHost {
 	/** what a dot is, for the line at the top */
-	label(dot: GraphDot): { day: string; time: string; meta: string; name?: string };
+	label(dot: GraphDot): { day: string; time: string; meta: string };
 	/** a dot was chosen: show its text */
 	open(dot: GraphDot): void;
 	/** right-click on a dot */
@@ -140,7 +140,6 @@ export class HistoryGraph {
 		}
 		for (const i of order) {
 			const d = dots[i];
-			const named = d.versions.some((v) => v.name);
 			const r = d.isNow ? 8 : 6;
 			// a solid backing, so lines never show through a dot
 			svg(nodes, "circle", { cx: this.px(i), cy: this.py(i), r: r + 2, class: "vh-graph-under" });
@@ -148,7 +147,7 @@ export class HistoryGraph {
 				cx: this.px(i),
 				cy: this.py(i),
 				r,
-				class: `vh-graph-dot${d.onLine ? " is-line" : seen.has(i) ? " is-looking" : ""}${d.isNow ? " is-now" : ""}${named ? " is-named" : ""}`,
+				class: `vh-graph-dot${d.onLine ? " is-line" : seen.has(i) ? " is-looking" : ""}${d.isNow ? " is-now" : ""}`,
 			});
 			if (d.isNow) {
 				const t = svg(nodes, "text", { x: this.px(i) + 15, y: this.py(i) + 4, class: "vh-graph-nowtext" });
@@ -188,7 +187,6 @@ export class HistoryGraph {
 		this.info.empty();
 		if (!d) return;
 		const l = this.host.label(d);
-		if (l.name) this.info.createSpan({ cls: "vh-graph-name", text: l.name });
 		this.info.createSpan({ cls: "vh-graph-time", text: `${l.day}, ${l.time}` });
 		if (l.meta) this.info.createSpan({ cls: "vh-graph-meta", text: l.meta });
 		if (d.isNow) this.info.createSpan({ cls: "vh-graph-now", text: "now" });
