@@ -70,7 +70,11 @@ export interface Timeline {
 	branches: Branch[];
 }
 
-export function buildVersions(all: VersionMeta[]): Timeline {
+/**
+ * `linear`: history as a plain line in time (what the history view shows).
+ * A restore is just the next version; nothing branches.
+ */
+export function buildVersions(all: VersionMeta[], opts: { linear?: boolean } = {}): Timeline {
 	const out: TimelineVersion[] = [];
 	for (const v of all) {
 		const prev = out[out.length - 1];
@@ -82,7 +86,7 @@ export function buildVersions(all: VersionMeta[]): Timeline {
 
 	// restores point back to the version they came from
 	for (const v of out) {
-		if (!v.forkOf) continue;
+		if (!v.forkOf || opts.linear) continue;
 		let src = -1;
 		for (let i = v.pos - 1; i >= 0; i--) {
 			if (out[i].hash === v.forkOf.hash && out[i].time <= v.forkOf.time) {

@@ -42,30 +42,15 @@ export class VHSettingTab extends PluginSettingTab {
 			.setDesc("Shown on versions synced from another computer.")
 			.addText((t) => t.setValue(p.deviceName).onChange((v) => p.setDeviceName(v.trim() || p.defaultDeviceName())));
 
-		new Setting(containerEl).setName("Typing replay").setHeading();
-
 		new Setting(containerEl)
 			.setName("Record typing")
-			.setDesc("Keep a key-by-key record of how each version was written, so you can play it back in Lanes. Stored with your history; about 1–2 KB per minute of typing.")
+			.setDesc("Keep every keystroke, with timing, alongside each version. Text you type and delete before it's saved stays searchable. About 1–2 KB per minute of typing.")
 			.addToggle((t) =>
 				t.setValue(s.recordTyping).onChange(async (v) => {
 					s.recordTyping = v;
 					if (!v) p.typing?.clear();
 					await save();
 				})
-			);
-
-		new Setting(containerEl)
-			.setName("Playback")
-			.setDesc("Plays when you open a moment in Lanes. The list view never moves.")
-			.addDropdown((d) =>
-				d
-					.addOptions({ loop: "Play and loop", once: "Play once", off: "Don't play automatically" })
-					.setValue(s.replay)
-					.onChange(async (v) => {
-						s.replay = v as typeof s.replay;
-						await save();
-					})
 			);
 
 		new Setting(containerEl).setName("What's saved").setHeading();

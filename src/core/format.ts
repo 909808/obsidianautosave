@@ -46,7 +46,7 @@ interface VersionFields {
 	n?: string;
 	/** short explanation ("Restored from Nov 3, 10:42") */
 	m?: string;
-	/** key-by-key typing that led to this version (for replay) */
+	/** key-by-key typing that led to this version */
 	r?: TypingRecording;
 	/** this version was restored from an earlier one: [time, fingerprint] — starts a new branch */
 	f?: [number, string];

@@ -2,41 +2,35 @@ import { Component, ItemView, MarkdownRenderer, MarkdownView, Menu, Notice, TFil
 import type VersionHistoryPlugin from "../main";
 import type { ViewMode } from "../settings";
 import type { NoteHistory } from "../core/store";
-import { Branch, DayGroup, SessionItem, TimelineItem, TimelineVersion, buildTimeline, buildVersions } from "../core/timeline";
+import { DayGroup, SessionItem, TimelineItem, TimelineVersion, buildTimeline, buildVersions } from "../core/timeline";
 import { Hunk, Piece, diffStats, diffTexts, newText, revertHunk } from "../core/textdiff";
+import { scanRemovedPassages } from "../core/removed";
+import { anchorOf, injectCuts, PlacedCut, probeOf } from "../core/cuts";
+import { queryPattern, searchHistory, SearchHit } from "../core/search";
 import { renderDiff } from "./diffRender";
 import { TextPromptModal, undoNotice } from "./modals";
-import { LaneBranch, LaneCard, LaneMoment, Lanes } from "./Lanes";
-import { anchorOf, cutsOnly, injectCuts, PlacedCut, probeOf } from "../core/cuts";
-import { scanRemovedPassages } from "../core/removed";
 import { icon as setIcon } from "./icons";
-import { dayLabel, fileStamp, formatCount, plural, timeLabel, whenLabel } from "../time";
-import { localDayKey } from "../core/store";
+import { dayLabel, formatCount, plural, timeLabel, whenLabel } from "../time";
 
 export const VIEW_TYPE_HISTORY = "autosave-version-history";
 
-interface RemovedEntry {
-	key: string;
-	/** visible position of the version that held its fullest form (-1: never saved) */
-	fromPos: number;
-	unsaved: boolean;
-	/** visible position where it was removed */
-	atPos: number;
-	text: string;
-	words: number;
-	time: number;
+/** What the view can be opened with. */
+export interface HistoryState {
+	path?: string;
+	/** search this note's history for this */
+	query?: string;
+	/** select this version (id) */
+	version?: string;
 }
 
-/** An exact moment from the typing replay (or a saved version), opened from Lanes. */
-interface Instance {
+/** A passage you wrote and later cut, that isn't in the note now. */
+interface Cut {
+	key: string;
+	/** version that held its fullest form (-1: never saved) */
+	fromPos: number;
+	/** version in which it was gone */
+	atPos: number;
 	text: string;
-	time: number;
-	exact: boolean;
-	/** text it grew from, for "Changes" */
-	base: string | null;
-	/** the saved version it belongs to, so restoring it starts a branch from there */
-	fork: { time: number; hash: string } | null;
-	cardKey: string;
 }
 
 interface Selection {
@@ -56,7 +50,6 @@ export class HistoryView extends ItemView {
 
 	private history: NoteHistory | null = null;
 	private versions: TimelineVersion[] = [];
-	private branches: Branch[] = [];
 	private days: DayGroup[] = [];
 	private sel: Selection | null = null;
 	private followLatest = true;
@@ -70,16 +63,20 @@ export class HistoryView extends ItemView {
 	private changeEls: HTMLElement[] = [];
 	private focusedChange = -1;
 	private preview: Component | null = null;
-	private lanes: Lanes | null = null;
-	private lanesBtn: HTMLElement | null = null;
-	private instance: Instance | null = null;
-	private removed: RemovedEntry[] = [];
+	private cuts: Cut[] = [];
 	/** cuts added into the diff on screen (made inside the selected versions, so the diff alone wouldn't show them) */
-	private injected: RemovedEntry[] = [];
+	private injected: Cut[] = [];
 	/** after the next render, scroll to the first cut */
 	private revealCuts = false;
 	private scanToken = 0;
 	private resizeObserver: ResizeObserver | null = null;
+
+	// search
+	private query = "";
+	private hits: SearchHit[] | null = null;
+	private searchToken = 0;
+	private typedHit: SearchHit | null = null;
+	private pendingVersion: string | null = null;
 
 	private restoreBtn!: HTMLButtonElement;
 	private modeButtons = new Map<ViewMode, HTMLElement>();
@@ -90,10 +87,12 @@ export class HistoryView extends ItemView {
 	private captionEl!: HTMLElement;
 	private docEl!: HTMLElement;
 	private emptyEl!: HTMLElement;
+	private searchEl!: HTMLInputElement;
 	private listEl!: HTMLElement;
 
 	private scheduleReload = debounce(() => void this.reload(), 350, true);
 	private scheduleRender = debounce(() => void this.renderContent(false), 500, true);
+	private scheduleSearch = debounce(() => void this.runSearch(), 220, true);
 
 	constructor(leaf: WorkspaceLeaf, private plugin: VersionHistoryPlugin) {
 		super(leaf);
@@ -111,7 +110,7 @@ export class HistoryView extends ItemView {
 
 	getDisplayText(): string {
 		if (!this.notePath) return "Version history";
-		const gone = this.notePath && !(this.app.vault.getAbstractFileByPath(this.notePath) instanceof TFile);
+		const gone = !(this.app.vault.getAbstractFileByPath(this.notePath) instanceof TFile);
 		return `History: ${this.noteName()}${gone ? " (deleted)" : ""}`;
 	}
 
@@ -125,16 +124,23 @@ export class HistoryView extends ItemView {
 	}
 
 	async setState(state: unknown, result: ViewStateResult): Promise<void> {
-		const path = (state as { path?: unknown } | null)?.path;
-		if (typeof path === "string" && path !== this.notePath) {
-			this.notePath = path;
+		const st = (state ?? {}) as HistoryState;
+		if (typeof st.query === "string") {
+			this.query = st.query;
+			if (this.searchEl) this.searchEl.value = st.query;
+		}
+		if (typeof st.version === "string") this.pendingVersion = st.version;
+		if (typeof st.path === "string" && st.path !== this.notePath) {
+			this.notePath = st.path;
 			this.sel = null;
 			this.followLatest = true;
 			this.expanded.clear();
-			this.instance = null;
-			this.closeLanes();
+			this.cuts = [];
 			this.updateTabTitle();
 			await this.reload();
+		} else if (typeof st.query === "string" || this.pendingVersion) {
+			await this.runSearch();
+			this.restoreSelection();
 		}
 		await super.setState(state, result);
 	}
@@ -147,8 +153,6 @@ export class HistoryView extends ItemView {
 
 	async onOpen(): Promise<void> {
 		this.buildDom();
-		// the history's own buttons live in the view header, like any other tab
-		this.lanesBtn = this.addAction("git-branch", "Lanes: see the history as a map", () => this.toggleLanes());
 		const tracker = this.plugin.tracker;
 		this.registerEvent(
 			tracker.on("version", (...a: unknown[]) => {
@@ -179,13 +183,6 @@ export class HistoryView extends ItemView {
 			})
 		);
 		this.registerDomEvent(this.contentEl, "keydown", (e) => this.onKey(e));
-		// this pane never scrolls as a whole (only its parts do); a stray scroll would push Lanes off-centre
-		this.registerDomEvent(this.contentEl, "scroll", () => {
-			if (this.contentEl.scrollTop || this.contentEl.scrollLeft) {
-				this.contentEl.scrollTop = 0;
-				this.contentEl.scrollLeft = 0;
-			}
-		});
 		this.resizeObserver = new ResizeObserver(() => {
 			this.contentEl.toggleClass("is-narrow", this.contentEl.clientWidth < 720);
 		});
@@ -197,8 +194,6 @@ export class HistoryView extends ItemView {
 		this.resizeObserver?.disconnect();
 		this.preview?.unload();
 		this.preview = null;
-		this.lanes?.destroy();
-		this.lanes = null;
 	}
 
 	private iconButton(parent: HTMLElement, icon: string, label: string, onClick: (e: MouseEvent) => void): HTMLElement {
@@ -244,6 +239,27 @@ export class HistoryView extends ItemView {
 		this.emptyEl = main.createDiv({ cls: "vh-empty" });
 
 		const side = body.createDiv({ cls: "vh-side" });
+		const search = side.createDiv({ cls: "vh-search" });
+		setIcon(search.createDiv({ cls: "vh-search-icon" }), "search");
+		this.searchEl = search.createEl("input", { type: "search", attr: { placeholder: "Search history", spellcheck: "false", "aria-label": "Search every version, and what was deleted" } });
+		this.searchEl.value = this.query;
+		this.searchEl.addEventListener("input", () => {
+			this.query = this.searchEl.value;
+			this.scheduleSearch();
+		});
+		this.searchEl.addEventListener("keydown", (e) => {
+			if (e.key === "Escape" && this.searchEl.value) {
+				e.preventDefault();
+				e.stopPropagation();
+				this.searchEl.value = "";
+				this.query = "";
+				void this.runSearch();
+			} else if (e.key === "ArrowDown" || e.key === "Enter") {
+				e.preventDefault();
+				(this.listEl.querySelector(".vh-item") as HTMLElement | null)?.click();
+				this.contentEl.focus({ preventScroll: true });
+			}
+		});
 		this.listEl = side.createDiv({ cls: "vh-list", attr: { role: "listbox", "aria-label": "Versions" } });
 	}
 
@@ -269,22 +285,19 @@ export class HistoryView extends ItemView {
 		}
 		if (token !== this.loadToken || path !== this.notePath) return;
 		this.history = h;
-		const tl = buildVersions(h.versions);
-		this.versions = tl.versions;
-		this.branches = tl.branches;
+		this.versions = buildVersions(h.versions, { linear: true }).versions;
 		this.days = buildTimeline(this.versions, this.plugin.settings.sessionGapMinutes * 60_000);
 		this.updateTabTitle();
-		this.renderList();
+		if (this.query.trim().length >= 2) await this.runSearch();
+		else this.renderList();
 		this.restoreSelection();
-		this.lanes?.update(this.laneCards(), this.laneBranches());
-		void this.scanRemovals();
+		void this.scanCuts();
 	}
 
-	/** Find passages you wrote and later deleted (not typos), so they can be seen and put back. */
-	private async scanRemovals(): Promise<void> {
+	/** Find passages you wrote and later cut (not typos), so they can be seen where they were and put back. */
+	private async scanCuts(): Promise<void> {
 		const token = ++this.scanToken;
 		const store = this.plugin.store;
-		const vs = this.versions.filter((v) => !v.damaged);
 		const latest = this.versions[this.versions.length - 1];
 		if (!latest) return;
 		let finalText: string;
@@ -294,7 +307,7 @@ export class HistoryView extends ItemView {
 			return;
 		}
 		const found = await scanRemovedPassages(
-			vs.map((v) => ({ pos: v.pos, parent: v.parent, hasTyping: !!v.typing })),
+			this.versions.filter((v) => !v.damaged).map((v) => ({ pos: v.pos, parent: v.parent, hasTyping: !!v.typing })),
 			(p) => store.getContent(this.versions[p]),
 			(p) => store.getTyping(this.versions[p]),
 			{
@@ -306,40 +319,33 @@ export class HistoryView extends ItemView {
 			}
 		);
 		if (token !== this.scanToken) return;
-		const out: RemovedEntry[] = found.map((f) => ({
-			key: `${this.versions[f.atPos].id}#${f.text.slice(0, 32)}`,
-			fromPos: f.fromPos,
-			atPos: f.atPos,
-			unsaved: f.unsaved,
-			text: f.text,
-			words: f.words,
-			time: this.versions[f.atPos].time,
-		}));
-		const changed = out.map((x) => x.key).join() !== this.removed.map((x) => x.key).join();
-		this.removed = out;
-		if (changed) {
+		const out: Cut[] = found.map((f) => ({ key: `${this.versions[f.atPos].id}#${f.text.slice(0, 32)}`, fromPos: f.fromPos, atPos: f.atPos, text: f.text }));
+		const changed = out.map((x) => x.key).join() !== this.cuts.map((x) => x.key).join();
+		this.cuts = out;
+		if (!changed) return;
+		if (!this.hits) {
 			this.renderList();
 			this.markSelected();
-			this.lanes?.update(this.laneCards(), this.laneBranches());
 		}
+		if (this.mode === "changes") void this.renderContent(false);
 	}
 
-	/** Put a removed passage back where it was, keeping everything written since. */
-	private async putBack(r: { fromPos: number; atPos: number; text: string }): Promise<void> {
+	/** Put a cut passage back where it was, keeping everything written since. */
+	private async putBack(r: { fromPos: number; text: string }): Promise<void> {
 		const path = this.notePath;
 		if (!path || !this.noteFile()) return;
 		try {
 			const cur = await this.plugin.readNote(path);
 			if (cur === null) return;
 			if (cur.includes(r.text)) {
-				new Notice("That passage is already in the note.");
+				new Notice("That's already in the note.");
 				return;
 			}
 			if (r.fromPos < 0) {
 				// never saved in place: add it as its own paragraph at the end
 				const next = cur.replace(/\s*$/, "") + "\n\n" + r.text + "\n";
-				const prev = await this.plugin.tracker.applyEdit(path, cur, next, "Put back a removed passage");
-				undoNotice("Passage added to the end of the note.", () => this.plugin.tracker.restoreContent(path, prev, "Took a passage out again"));
+				const prev = await this.plugin.tracker.applyEdit(path, cur, next, "Put back a cut passage");
+				undoNotice("Added to the end of the note.", () => this.plugin.tracker.restoreContent(path, prev, "Took a passage out again"));
 				await this.reload();
 				return;
 			}
@@ -362,11 +368,11 @@ export class HistoryView extends ItemView {
 			}
 			if (idx < 0) {
 				await navigator.clipboard.writeText(r.text);
-				new Notice("Couldn't find where it went, so it was copied to the clipboard instead.");
+				new Notice("Couldn't find where it went, so it was copied instead.");
 				return;
 			}
-			const prev = await this.plugin.tracker.applyEdit(path, cur, revertHunk(pieces, idx), "Put back a removed passage");
-			undoNotice("Passage put back.", () => this.plugin.tracker.restoreContent(path, prev, "Took a passage out again"));
+			const prev = await this.plugin.tracker.applyEdit(path, cur, revertHunk(pieces, idx), "Put back a cut passage");
+			undoNotice("Put back.", () => this.plugin.tracker.restoreContent(path, prev, "Took a passage out again"));
 			await this.reload();
 		} catch (e) {
 			new Notice(e instanceof Error ? e.message : String(e));
@@ -378,29 +384,39 @@ export class HistoryView extends ItemView {
 	}
 
 	private itemSelection(item: TimelineItem): Selection {
-		if (item.kind === "named") return { pos: item.version.pos, basePos: item.version.parent, key: item.key };
+		if (item.kind === "named") return { pos: item.version.pos, basePos: item.version.pos - 1, key: item.key };
 		const last = item.versions[item.versions.length - 1];
 		return { pos: last.pos, basePos: item.basePos, key: item.key };
 	}
 
 	private findSelection(key: string): Selection | null {
+		const hit = /^hit:(\d+):/.exec(key);
+		if (hit) {
+			const pos = Number(hit[1]);
+			return this.versions[pos] ? { pos, basePos: pos - 1, key } : null;
+		}
 		for (const item of this.items()) if (item.key === key) return this.itemSelection(item);
 		const v = this.versions.find((x) => x.id === key);
-		return v ? { pos: v.pos, basePos: v.parent, key } : null;
+		return v ? { pos: v.pos, basePos: v.pos - 1, key } : null;
 	}
 
 	private restoreSelection(): void {
 		if (!this.versions.length) {
 			this.sel = null;
 			const exists = !!this.noteFile();
-			this.showEmpty(
-				"No versions yet",
-				exists ? "Versions are saved automatically as you write." : "There is no saved history for this note.",
-				exists
-			);
+			this.showEmpty("No versions yet", exists ? "Versions are saved as you write." : "There's no saved history for this note.", exists);
 			return;
 		}
 		this.contentEl.removeClass("is-empty");
+		if (this.pendingVersion) {
+			const v = this.versions.find((x) => x.id === this.pendingVersion);
+			this.pendingVersion = null;
+			if (v) {
+				const row = this.hits ? this.hitKey(this.hits.find((h) => h.pos === v.pos && !h.typed)) : null;
+				this.select({ pos: v.pos, basePos: v.pos - 1, key: row ?? v.id });
+				return;
+			}
+		}
 		const prev = this.sel;
 		let next: Selection | null = null;
 		if (prev && !this.followLatest) next = this.findSelection(prev.key);
@@ -410,22 +426,19 @@ export class HistoryView extends ItemView {
 		}
 		if (!next) return;
 		const changed = !prev || prev.key !== next.key || prev.pos !== next.pos || prev.basePos !== next.basePos;
-		if (this.instance) {
-			this.sel = next;
-			if (this.mode === "current") void this.renderContent(false);
-			return;
-		}
 		this.select(next, { render: changed || this.mode === "current", fresh: changed && !prev });
 	}
 
 	private select(sel: Selection, opts: { render?: boolean; fresh?: boolean } = {}): void {
 		this.sel = sel;
-		this.instance = null;
-		this.followLatest = sel.pos === this.versions.length - 1;
-		for (const item of this.items()) {
-			if (item.kind === "session" && item.key !== sel.key && item.versions.some((x) => x.id === sel.key) && !this.expanded.has(item.key)) {
-				this.expanded.add(item.key);
-				this.renderList();
+		if (!sel.key.startsWith("hit:")) this.typedHit = null;
+		this.followLatest = sel.pos === this.versions.length - 1 && !sel.key.startsWith("hit:");
+		if (!this.hits) {
+			for (const item of this.items()) {
+				if (item.kind === "session" && item.key !== sel.key && item.versions.some((x) => x.id === sel.key) && !this.expanded.has(item.key)) {
+					this.expanded.add(item.key);
+					this.renderList();
+				}
 			}
 		}
 		this.markSelected(true);
@@ -441,11 +454,10 @@ export class HistoryView extends ItemView {
 
 	/** The view's own ⋯ menu (in the header) carries the less frequent actions. */
 	onPaneMenu(menu: Menu, source: string): void {
-		const v = !this.instance && this.sel ? this.versions[this.sel.pos] : null;
+		const v = this.sel ? this.versions[this.sel.pos] : null;
 		if (v) {
 			menu.addItem((i) => i.setTitle(v.name ? "Rename version…" : "Name this version…").setIcon("bookmark").onClick(() => this.nameVersion(v)));
 			menu.addItem((i) => i.setTitle("Copy text").setIcon("copy").onClick(() => void this.copyVersion(v)));
-			menu.addItem((i) => i.setTitle("Save as new note").setIcon("file-plus").onClick(() => void this.saveAsNewNote(v)));
 		}
 		menu.addItem((i) => i.setTitle("Open note").setIcon("file-text").onClick(() => void this.openNote()));
 		menu.addSeparator();
@@ -481,48 +493,34 @@ export class HistoryView extends ItemView {
 				return v.device !== this.plugin.deviceId ? `Synced from ${v.deviceName}` : "Changed outside Obsidian";
 			case "baseline":
 				return "Original";
-			case "restore":
-				return "Restored";
 			default:
 				return null;
 		}
 	}
 
+	private restoredFrom(v: TimelineVersion): string | null {
+		if (v.source !== "restore" || !v.forkOf) return null;
+		const t = v.forkOf.time;
+		return `Restored from ${moment0(t) === moment0(v.time) ? timeLabel(t) : whenLabel(t)}`;
+	}
+
 	/** Cuts made in these versions: passages written, then cut, that aren't in the note now. */
-	private cutsIn(positions: number[]): RemovedEntry[] {
+	private cutsIn(positions: number[]): Cut[] {
 		const set = new Set(positions);
-		return this.removed.filter((r) => set.has(r.atPos));
+		return this.cuts.filter((r) => set.has(r.atPos));
 	}
 
 	/** "2 cuts", clickable: shows them where they were. */
 	private cutsLink(meta: HTMLElement, positions: number[], sel: Selection): void {
 		const n = this.cutsIn(positions).length;
 		if (!n) return;
-		const link = meta.createSpan({ cls: "vh-cuts-link", text: `${n} ${n === 1 ? "cut" : "cuts"}`, attr: { role: "button", "aria-label": "See what was cut, where it was" } });
+		const link = meta.createSpan({ cls: "vh-cuts-link", text: `${n} ${n === 1 ? "cut" : "cuts"}`, attr: { role: "button", "aria-label": "Show what was cut, where it was" } });
 		link.addEventListener("click", (e) => {
 			e.stopPropagation();
 			this.mode = "changes";
 			this.revealCuts = true;
 			this.select(sel);
 		});
-	}
-
-	/** "Main" for the line that leads to the note now; the others numbered in the order they began. */
-	private branchName(id: number): string {
-		const b = this.branches[id];
-		if (!b || b.isCurrent) return "Main";
-		const start = (x: Branch) => this.versions[x.versions[0]]?.time ?? 0;
-		const order = this.branches.filter((x) => !x.isCurrent).sort((a, c) => start(a) - start(c));
-		return `Branch ${order.indexOf(b) + 1}`;
-	}
-
-	private laneBranches(): LaneBranch[] {
-		return this.branches.map((b) => ({
-			name: this.branchName(b.id),
-			detail: b.isCurrent ? (this.noteFile() ? "leads to the note as it is now" : "where the note ended") : b.from >= 0 ? `grew from ${whenLabel(this.versions[b.from].time)}` : "a separate start",
-			lane: b.lane,
-			isCurrent: b.isCurrent,
-		}));
 	}
 
 	private wordText(delta: number | null, total: number): string {
@@ -532,77 +530,14 @@ export class HistoryView extends ItemView {
 		return "Edited";
 	}
 
-	/** Which branch lines pass through each row of the list (only when there are branches). */
-	private laneLayout(rows: TimelineItem[]): Map<string, { lanes: number[]; own: number; start: boolean; end: boolean; join: number | null }> | null {
-		if (this.branches.length < 2) return null;
-		const rowOf = new Map<number, number>();
-		rows.forEach((item, r) => {
-			for (const v of item.kind === "named" ? [item.version] : item.versions) rowOf.set(v.pos, r);
-		});
-		const spans: { lane: number; top: number; bottom: number; join: number | null; fork: boolean }[] = [];
-		for (const b of this.branches) {
-			const rs = b.versions.map((p) => rowOf.get(p)).filter((r): r is number => r !== undefined);
-			if (!rs.length) continue;
-			const top = Math.min(...rs);
-			let bottom = Math.max(...rs);
-			let join: number | null = null;
-			if (b.from >= 0 && rowOf.has(b.from)) {
-				join = rowOf.get(b.from)!;
-				bottom = Math.max(bottom, join);
-			}
-			spans.push({ lane: b.lane, top, bottom, join, fork: !b.isCurrent });
-		}
-		const out = new Map<string, { lanes: number[]; own: number; start: boolean; end: boolean; join: number | null }>();
-		rows.forEach((item, r) => {
-			const lanes: number[] = [];
-			let join: number | null = null;
-			for (const sp of spans) {
-				if (r < sp.top || r > sp.bottom) continue;
-				if (sp.join === r && sp.lane !== item.lane) join = sp.lane;
-				else lanes.push(sp.lane);
-			}
-			const mine = spans.find((sp) => sp.lane === item.lane && r >= sp.top && r <= sp.bottom);
-			out.set(item.key, {
-				lanes: [...new Set(lanes)],
-				own: item.lane,
-				start: !!mine && mine.top === r,
-				end: !!mine && mine.bottom === r && mine.join === null,
-				join,
-			});
-		});
-		return out;
-	}
-
-	private drawLanes(row: HTMLElement, info: { lanes: number[]; own: number; start: boolean; end: boolean; join: number | null }, dot = true): void {
-		const g = row.createDiv({ cls: "vh-lanes" });
-		const x = (l: number) => 7 + l * 11;
-		for (const l of info.lanes) {
-			const line = g.createDiv({ cls: l > 0 ? "vh-lane is-fork" : "vh-lane" });
-			line.style.left = `${x(l)}px`;
-			if (dot && l === info.own && info.start) line.addClass("is-start");
-			if (dot && l === info.own && info.end) line.addClass("is-end");
-		}
-		if (info.join !== null) {
-			const elbow = g.createDiv({ cls: "vh-lane-join" });
-			elbow.style.left = `${x(info.own)}px`;
-			elbow.style.width = `${x(info.join) - x(info.own)}px`;
-		}
-		if (dot) {
-			const d = g.createDiv({ cls: info.own > 0 ? "vh-lane-dot is-fork" : "vh-lane-dot" });
-			d.style.left = `${x(info.own)}px`;
-		}
-	}
-
 	private renderList(): void {
+		if (this.hits) {
+			this.renderHits(this.hits);
+			return;
+		}
 		const el = this.listEl;
 		el.empty();
 		const multi = (this.history?.devices.length ?? 0) > 1;
-		const visible: TimelineItem[] = [];
-		for (const day of this.days) for (const i of day.items) if (!this.namedOnly || i.kind === "named") visible.push(i);
-		const lanes = this.laneLayout(visible);
-		const maxLane = this.branches.reduce((m, b) => Math.max(m, b.lane), 0);
-		el.toggleClass("has-lanes", !!lanes);
-		el.style.setProperty("--vh-lanes-w", `${14 + maxLane * 11}px`);
 		let any = false;
 		for (const day of this.days) {
 			const items = this.namedOnly ? day.items.filter((i) => i.kind === "named") : day.items;
@@ -611,28 +546,15 @@ export class HistoryView extends ItemView {
 			const group = el.createDiv({ cls: "vh-group" });
 			group.createDiv({ cls: "vh-group-title", text: dayLabel(day.day) });
 			for (const item of items) {
-				const before = group.childElementCount;
 				if (item.kind === "named") this.renderRow(group, item.version, item.key, { named: true, multi });
 				else if (item.versions.length === 1) this.renderRow(group, item.versions[0], item.key, { multi });
 				else this.renderSession(group, item, multi);
-				const info = lanes?.get(item.key);
-				if (info) {
-					const added = Array.from(group.children).slice(before) as HTMLElement[];
-					added.forEach((node, i) => this.drawLanes(node, i === 0 ? info : { ...info, start: false, end: false, join: null }, i === 0));
-				}
 			}
 		}
-		if (!any && this.versions.length) {
-			el.createDiv({ cls: "vh-list-empty", text: "No named versions yet. Name one from the ⋯ menu." });
-		}
+		if (!any && this.versions.length) el.createDiv({ cls: "vh-list-empty", text: "No named versions yet." });
 	}
 
-	private renderRow(
-		parent: HTMLElement,
-		v: TimelineVersion,
-		key: string,
-		opts: { named?: boolean; child?: boolean; multi?: boolean }
-	): void {
+	private renderRow(parent: HTMLElement, v: TimelineVersion, key: string, opts: { named?: boolean; child?: boolean; multi?: boolean }): void {
 		const row = parent.createDiv({ cls: "vh-item", attr: { "data-key": key, role: "option", tabindex: "-1" } });
 		if (opts.child) row.addClass("is-child");
 		if (v.damaged) row.addClass("is-damaged");
@@ -641,27 +563,26 @@ export class HistoryView extends ItemView {
 		const text = row.createDiv({ cls: "vh-item-text" });
 		const title = text.createDiv({ cls: "vh-item-title" });
 		const meta = text.createDiv({ cls: "vh-item-meta" });
+		const bits: string[] = [];
 		if (opts.child) {
 			title.setText(timeLabel(v.time, true));
-			meta.setText(v.unchanged ? "No changes" : this.wordText(v.wordDelta, v.words));
+			bits.push(this.restoredFrom(v) ?? (v.unchanged ? "No changes" : this.wordText(v.wordDelta, v.words)));
 		} else {
 			title.setText(opts.named ? v.name ?? "" : timeLabel(v.time));
-			const bits: string[] = [];
 			if (opts.named) bits.push(timeLabel(v.time));
 			if (v.isLatest) bits.push("Current");
-			if (v.source === "restore" && v.parent >= 0 && v.parent !== v.pos - 1) {
-				bits.push(`Restored from ${timeLabel(this.versions[v.parent].time)}`);
-			} else {
+			const restored = this.restoredFrom(v);
+			if (restored) bits.push(restored);
+			else {
 				bits.push(v.unchanged ? "No changes" : this.wordText(v.pos === 0 ? null : v.wordDelta, v.words));
 				const s = this.secondary(v);
 				if (s) bits.push(s);
 			}
-			if (!this.branches[v.branch]?.isCurrent) bits.push(this.branchName(v.branch));
 			if (opts.multi && v.device !== this.plugin.deviceId && v.source !== "external") bits.push(v.deviceName);
-			meta.setText(bits.join(" · "));
-			this.cutsLink(meta, [v.pos], { pos: v.pos, basePos: v.parent, key });
 		}
-		row.addEventListener("click", () => this.select({ pos: v.pos, basePos: v.parent, key }));
+		meta.setText(bits.join(" · "));
+		this.cutsLink(meta, [v.pos], { pos: v.pos, basePos: v.pos - 1, key });
+		row.addEventListener("click", () => this.select({ pos: v.pos, basePos: v.pos - 1, key }));
 		row.addEventListener("contextmenu", (e) => this.versionMenu(e, v));
 	}
 
@@ -687,10 +608,13 @@ export class HistoryView extends ItemView {
 		if (last.isLatest) bits.push("Current");
 		bits.push(this.wordText(s.basePos < 0 ? null : s.wordDelta, last.words));
 		bits.push(plural(s.versions.length, "save"));
-		if (!this.branches[last.branch]?.isCurrent) bits.push(this.branchName(last.branch));
 		if (multi && last.device !== this.plugin.deviceId) bits.push(last.deviceName);
 		const meta = text.createDiv({ cls: "vh-item-meta", text: bits.join(" · ") });
-		this.cutsLink(meta, s.versions.map((v) => v.pos), this.itemSelection(s));
+		this.cutsLink(
+			meta,
+			s.versions.map((v) => v.pos),
+			this.itemSelection(s)
+		);
 		row.addEventListener("click", () => this.select(this.itemSelection(s)));
 		row.addEventListener("contextmenu", (e) => this.versionMenu(e, last));
 		if (open) {
@@ -705,7 +629,15 @@ export class HistoryView extends ItemView {
 		const row = this.listEl.querySelector<HTMLElement>(`.vh-item[data-key="${CSS.escape(this.sel.key)}"]`);
 		if (!row) return;
 		row.addClass("is-selected");
-		if (scroll) row.scrollIntoView({ block: "nearest" });
+		if (scroll) {
+			// by hand: scrollIntoView would also scroll the panes around the list
+			const list = this.listEl;
+			if (list.clientHeight) {
+				const top = row.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+				if (top < list.scrollTop) list.scrollTop = top - 8;
+				else if (top + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = top + row.offsetHeight - list.clientHeight + 8;
+			}
+		}
 	}
 
 	private versionMenu(e: MouseEvent, v: TimelineVersion): void {
@@ -714,7 +646,7 @@ export class HistoryView extends ItemView {
 		if (this.canRestore(v)) {
 			menu.addItem((i) =>
 				i.setTitle("Restore").setIcon("rotate-ccw").onClick(() => {
-					this.select({ pos: v.pos, basePos: v.parent, key: v.id });
+					this.select({ pos: v.pos, basePos: v.pos - 1, key: v.id });
 					void this.restoreSelected();
 				})
 			);
@@ -722,15 +654,141 @@ export class HistoryView extends ItemView {
 		menu.addItem((i) =>
 			i.setTitle("Compare with current").setIcon("git-compare").onClick(() => {
 				this.mode = "current";
-				this.select({ pos: v.pos, basePos: v.parent, key: v.id });
+				this.select({ pos: v.pos, basePos: v.pos - 1, key: v.id });
 			})
 		);
 		menu.addItem((i) => i.setTitle(v.name ? "Rename version…" : "Name this version…").setIcon("bookmark").onClick(() => this.nameVersion(v)));
 		if (v.name) menu.addItem((i) => i.setTitle("Remove name").setIcon("bookmark-minus").onClick(() => void this.setName(v, null)));
 		menu.addSeparator();
 		menu.addItem((i) => i.setTitle("Copy text").setIcon("copy").onClick(() => void this.copyVersion(v)));
-		menu.addItem((i) => i.setTitle("Save as new note").setIcon("file-plus").onClick(() => void this.saveAsNewNote(v)));
 		menu.showAtMouseEvent(e);
+	}
+
+	// ─────────────────────────── search ───────────────────────────
+
+	private hitKey(h: SearchHit | undefined): string | null {
+		return h ? `hit:${h.pos}:${h.typed ? "t" : "s"}:${h.firstPos}:${h.snippet.match}` : null;
+	}
+
+	/** Search every version of this note, and what was typed and deleted between saves. */
+	private async runSearch(): Promise<void> {
+		const token = ++this.searchToken;
+		const q = this.query.trim();
+		const on = q.length >= 2 && this.versions.length > 0;
+		this.contentEl.toggleClass("is-searching", on);
+		if (!on) {
+			const was = !!this.hits;
+			this.hits = null;
+			this.typedHit = null;
+			if (was || !this.listEl.childElementCount) {
+				this.renderList();
+				this.markSelected(true);
+			}
+			this.highlight();
+			return;
+		}
+		const store = this.plugin.store;
+		const vs = this.versions;
+		const hits = await searchHistory(
+			{
+				count: vs.length,
+				text: async (p) => {
+					try {
+						return await store.getContent(vs[p]);
+					} catch {
+						return null;
+					}
+				},
+				hasTyping: (p) => !!vs[p].typing,
+				typing: (p) => store.getTyping(vs[p]),
+			},
+			q,
+			{
+				pause: async () => {
+					await new Promise((r) => window.setTimeout(r, 0));
+					return token === this.searchToken;
+				},
+			}
+		);
+		if (token !== this.searchToken) return;
+		this.hits = hits;
+		this.renderList();
+		this.markSelected();
+		this.highlight();
+	}
+
+	private renderHits(hits: SearchHit[]): void {
+		const el = this.listEl;
+		el.empty();
+		if (!hits.length) {
+			el.createDiv({ cls: "vh-list-empty", text: "Nothing found" });
+			return;
+		}
+		for (const h of hits) {
+			const v = this.versions[h.pos];
+			const key = this.hitKey(h)!;
+			const row = el.createDiv({ cls: "vh-item vh-hit", attr: { "data-key": key, role: "option", tabindex: "-1" } });
+			row.createDiv({ cls: "vh-gutter" });
+			const text = row.createDiv({ cls: "vh-item-text" });
+			const title = text.createDiv({ cls: "vh-item-title", text: whenLabel(v.time) });
+			if (h.typed || !h.current) title.createSpan({ cls: "vh-hit-tag", text: h.typed ? "deleted before saving" : "deleted" });
+			const snip = text.createDiv({ cls: "vh-hit-snippet" });
+			snip.appendText(h.snippet.before);
+			snip.createEl("mark", { text: h.snippet.match });
+			snip.appendText(h.snippet.after);
+			row.addEventListener("click", () => {
+				this.typedHit = h.typed ? h : null;
+				this.select({ pos: h.pos, basePos: h.pos - 1, key });
+			});
+		}
+	}
+
+	/** Mark the search in what's on screen, and bring the first one into view. */
+	private highlight(): void {
+		this.docEl.querySelectorAll(".vh-typed").forEach((n) => n.remove());
+		this.docEl.querySelectorAll("mark.vh-mark").forEach((m) => m.replaceWith(document.createTextNode(m.textContent ?? "")));
+		this.docEl.normalize();
+		const re = this.hits ? queryPattern(this.query) : null;
+		if (!re) return;
+		const typed = this.typedHit;
+		if (typed?.text && this.sel?.pos === typed.pos) {
+			const box = createDiv({ cls: "vh-typed" });
+			const head = box.createDiv({ cls: "vh-typed-head" });
+			head.createSpan({ text: "Deleted before it was saved" });
+			const copy = head.createEl("button", { cls: "clickable-icon", attr: { "aria-label": "Copy" } });
+			setIcon(copy, "copy");
+			copy.addEventListener("click", () => void this.copy(typed.text ?? ""));
+			box.createDiv({ cls: "vh-typed-text", text: typed.text.trim() });
+			this.docEl.prepend(box);
+		}
+		const all = new RegExp(re.source, "giu");
+		const walker = document.createTreeWalker(this.docEl, NodeFilter.SHOW_TEXT);
+		const nodes: Text[] = [];
+		for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+		let first: HTMLElement | null = null;
+		for (const node of nodes) {
+			const t = node.data;
+			all.lastIndex = 0;
+			let m = all.exec(t);
+			if (!m) continue;
+			const frag = document.createDocumentFragment();
+			let from = 0;
+			while (m) {
+				if (m.index > from) frag.appendChild(document.createTextNode(t.slice(from, m.index)));
+				const mark = createEl("mark", { cls: "vh-mark", text: m[0] });
+				first ??= mark;
+				frag.appendChild(mark);
+				from = m.index + m[0].length;
+				if (!m[0].length) all.lastIndex++;
+				m = all.exec(t);
+			}
+			if (from < t.length) frag.appendChild(document.createTextNode(t.slice(from)));
+			node.replaceWith(frag);
+		}
+		if (first) {
+			const top = first.getBoundingClientRect().top - this.scrollerEl.getBoundingClientRect().top + this.scrollerEl.scrollTop;
+			this.scrollerEl.scrollTop = Math.max(0, top - this.scrollerEl.clientHeight * 0.35);
+		}
 	}
 
 	// ─────────────────────────── keyboard ───────────────────────────
@@ -739,31 +797,28 @@ export class HistoryView extends ItemView {
 		if (!this.sel) return;
 		const pos = Math.min(this.versions.length - 1, Math.max(0, this.sel.pos + dir));
 		const v = this.versions[pos];
-		if (pos === this.sel.pos && this.sel.basePos === v.parent) return;
-		this.select({ pos, basePos: v.parent, key: v.id });
+		if (pos === this.sel.pos && this.sel.basePos === pos - 1) return;
+		this.select({ pos, basePos: pos - 1, key: v.id });
 	}
 
 	private onKey(e: KeyboardEvent): void {
 		const t = e.target as HTMLElement;
-		if (e.metaKey || e.ctrlKey || e.altKey) return;
-		if (this.lanes) {
-			// Esc in Lanes: close the open moment first, then go back to the list
-			if (e.key === "Escape" && !e.defaultPrevented) {
-				this.closeLanes();
-				e.preventDefault();
-			}
+		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+			this.searchEl.focus();
+			this.searchEl.select();
+			e.preventDefault();
 			return;
 		}
+		if (e.metaKey || e.ctrlKey || e.altKey) return;
 		if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t.isContentEditable) return;
-		if (e.key === "l" || e.key === "L") {
-			this.openLanes();
+		if (e.key === "/") {
+			this.searchEl.focus();
 			e.preventDefault();
 		} else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
 			const rows = Array.from(this.listEl.querySelectorAll<HTMLElement>(".vh-item"));
 			const i = rows.findIndex((r) => r.hasClass("is-selected"));
 			const target = rows[i === -1 ? 0 : e.key === "ArrowUp" ? i - 1 : i + 1];
 			target?.click();
-			target?.scrollIntoView({ block: "nearest" });
 			e.preventDefault();
 		} else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
 			this.step(e.key === "ArrowLeft" ? -1 : 1);
@@ -772,133 +827,6 @@ export class HistoryView extends ItemView {
 			this.moveChange(e.key === "]" ? 1 : -1);
 			e.preventDefault();
 		}
-	}
-
-	// ─────────────────────────── lanes ───────────────────────────
-
-	private laneCards(): LaneCard[] {
-		const items = this.items().slice().reverse(); // oldest → newest
-		const cardOf = new Map<number, number>();
-		items.forEach((item, i) => {
-			for (const v of item.kind === "named" ? [item.version] : item.versions) cardOf.set(v.pos, i);
-		});
-		return items.map((item) => {
-			const versions = item.kind === "named" ? [item.version] : item.versions;
-			const first = versions[0];
-			const last = versions[versions.length - 1];
-			const before = first.parent >= 0 ? this.versions[first.parent] : null;
-			const a = timeLabel(first.time);
-			const b = timeLabel(last.time);
-			const title = versions.length > 1 && a !== b ? `${whenLabel(first.time).replace(/ at .*/, "")}, ${a} – ${b}` : whenLabel(last.time);
-			const bits: string[] = [];
-			if (item.kind === "named") bits.push(item.version.name ?? "");
-			if (last.source === "restore" && before && versions.length === 1) bits.push(`Restored from ${timeLabel(before.time)}`);
-			else bits.push(last.unchanged && versions.length === 1 ? "No changes" : this.wordText(before ? last.words - before.words : null, last.words));
-			return {
-				key: item.key,
-				versions,
-				before,
-				parentCard: before ? cardOf.get(before.pos) ?? -1 : -1,
-				title,
-				time: versions.length > 1 && a !== b ? `${a} – ${b}` : a,
-				day: dayLabel(localDayKey(last.time)),
-				meta: bits.join(" · "),
-				lane: last.lane,
-				branch: last.branch,
-				isFork: !this.branches[last.branch]?.isCurrent,
-				isLatest: last.isLatest,
-				cuts: this.cutsIn(versions.map((v) => v.pos)).length,
-			};
-		});
-	}
-
-	private toggleLanes(): void {
-		if (this.lanes) this.closeLanes();
-		else this.openLanes();
-	}
-
-	/** Lanes: the same history, as a map you can roam. */
-	private openLanes(): void {
-		if (this.lanes || !this.versions.length) return;
-		const cards = this.laneCards();
-		let index = cards.length - 1;
-		if (this.sel) {
-			const key = this.sel.key;
-			const pos = this.sel.pos;
-			const byKey = cards.findIndex((c) => c.key === key);
-			index = byKey >= 0 ? byKey : cards.findIndex((c) => c.versions.some((v) => v.pos === pos));
-			if (index < 0) index = cards.length - 1;
-		}
-		const settings = this.plugin.settings;
-		this.contentEl.addClass("is-lanes");
-		this.lanesBtn?.addClass("is-active");
-		if (this.lanesBtn) setIcon(this.lanesBtn, "list");
-		this.lanesBtn?.setAttr("aria-label", "Back to the list");
-		this.lanes = new Lanes(this.contentEl, {
-			getContent: (v) => this.plugin.store.getContent(v),
-			getTyping: (v) => this.plugin.store.getTyping(v),
-			replayMode: () => settings.replay,
-			speed: () => settings.replaySpeed,
-			setSpeed: (n) => {
-				settings.replaySpeed = n;
-				void this.plugin.saveSettings();
-			},
-			skipPauses: () => settings.skipPauses,
-			canRestore: (c) => this.canRestore(c.versions[c.versions.length - 1]),
-			onRestore: (c) => {
-				const last = c.versions[c.versions.length - 1];
-				this.closeLanes();
-				this.select({ pos: last.pos, basePos: last.parent, key: c.key }, { render: false });
-				void this.restoreSelected();
-			},
-			onOpenMoment: (m) => void this.openMoment(m),
-			renderCuts: (c, el) => this.renderCuts(c, el),
-		});
-		this.lanes.open(cards, this.laneBranches(), index);
-	}
-
-	private closeLanes(): void {
-		if (!this.lanes) return;
-		this.lanes.destroy();
-		this.lanes = null;
-		this.contentEl.removeClass("is-lanes");
-		this.lanesBtn?.removeClass("is-active");
-		if (this.lanesBtn) setIcon(this.lanesBtn, "git-branch");
-		this.lanesBtn?.setAttr("aria-label", "Lanes: see the history as a map");
-		this.contentEl.focus({ preventScroll: true });
-	}
-
-	/** Open an exact moment (from the typing replay) in the regular view. */
-	private async openMoment(m: LaneMoment): Promise<void> {
-		const last = m.card.versions[m.card.versions.length - 1];
-		this.closeLanes();
-		// the saved version this moment belongs to: the last one at or before it
-		const owner = [...m.card.versions].reverse().find((v) => v.time <= m.time) ?? m.card.before ?? last;
-		let base: string | null = null;
-		try {
-			base = m.card.before ? await this.plugin.store.getContent(m.card.before) : null;
-		} catch {
-			base = null;
-		}
-		const sel = this.findSelection(m.card.key);
-		const lastText = await this.plugin.store.getContent(last).catch(() => null);
-		if (!m.exact || m.text === lastText) {
-			// it's a saved version: just show it like any other
-			this.instance = null;
-			if (sel) this.select(sel);
-			return;
-		}
-		if (sel) this.select(sel, { render: false });
-		this.instance = {
-			text: m.text,
-			time: m.time,
-			exact: true,
-			base,
-			fork: owner ? { time: owner.time, hash: owner.hash } : null,
-			cardKey: m.card.key,
-		};
-		this.restoreBtn.removeClass("is-hidden");
-		void this.renderContent(true, true);
 	}
 
 	// ─────────────────────────── content ───────────────────────────
@@ -969,7 +897,10 @@ export class HistoryView extends ItemView {
 		if (!el) return;
 		el.addClass("is-focused");
 		this.navLabel.setText(`${i + 1} / ${this.changeEls.length}`);
-		if (scroll) el.scrollIntoView({ block: "center", behavior: "smooth" });
+		if (scroll) {
+			const top = el.getBoundingClientRect().top - this.scrollerEl.getBoundingClientRect().top + this.scrollerEl.scrollTop;
+			this.scrollerEl.scrollTo({ top: Math.max(0, top - this.scrollerEl.clientHeight * 0.4), behavior: "smooth" });
+		}
 	}
 
 	private resetDoc(): void {
@@ -1000,8 +931,8 @@ export class HistoryView extends ItemView {
 	 * Cuts made within these versions that a plain before → after diff can't
 	 * show (written and cut in the same stretch), placed where they were.
 	 */
-	private async placeCuts(versions: TimelineVersion[], baseText: string, finalText: string): Promise<{ cuts: RemovedEntry[]; placed: PlacedCut[] }> {
-		const cuts: RemovedEntry[] = [];
+	private async placeCuts(versions: TimelineVersion[], baseText: string, finalText: string): Promise<{ cuts: Cut[]; placed: PlacedCut[] }> {
+		const cuts: Cut[] = [];
 		const placed: PlacedCut[] = [];
 		for (const c of this.cutsIn(versions.map((v) => v.pos))) {
 			const probe = probeOf(c.text);
@@ -1020,65 +951,31 @@ export class HistoryView extends ItemView {
 		return { cuts, placed };
 	}
 
-	/** Lanes: a moment's text, with what was cut shown where it was. */
-	private async renderCuts(card: LaneCard, el: HTMLElement): Promise<void> {
-		const store = this.plugin.store;
-		const last = card.versions[card.versions.length - 1];
-		const text = await store.getContent(last);
-		const base = card.before ? await store.getContent(card.before) : "";
-		const extra = await this.placeCuts(card.versions, base, text);
-		const pieces = cutsOnly(injectCuts(diffTexts(base, text), extra.placed), 6);
-		el.empty();
-		const n = card.cuts;
-		el.createDiv({ cls: "vh-lanes-cuts-note", text: n ? `${plural(n, "cut")}, shown where ${n === 1 ? "it was" : "they were"} · click one to put it back` : "Nothing was cut here." });
-		const doc = el.createDiv({ cls: "vh-lanes-cuts-doc" });
-		renderDiff(doc, pieces, {
-			collapse: false,
-			onChangeClick: (e, h) => {
-				if (!h.del.trim()) return;
-				const menu = new Menu();
-				const own = extra.cuts.find((c) => h.del.includes(probeOf(c.text)));
-				if (this.noteFile()) {
-					menu.addItem((i) =>
-						i
-							.setTitle("Put back into the note")
-							.setIcon("undo-2")
-							.onClick(() => void this.putBack(own ? own : { fromPos: card.before?.pos ?? -1, atPos: last.pos, text: h.del.trim() }))
-					);
-				}
-				menu.addItem((i) => i.setTitle("Copy").setIcon("copy").onClick(() => void this.copy(own ? own.text : h.del.trim())));
-				menu.showAtMouseEvent(e);
-			},
-		});
-	}
-
 	private async renderContent(scrollToFirst = true, animate = false): Promise<void> {
 		const token = ++this.renderToken;
+		await this.draw(token, scrollToFirst, animate);
+		if (token === this.renderToken) this.highlight();
+	}
+
+	private async draw(token: number, scrollToFirst: boolean, animate: boolean): Promise<void> {
 		const sel = this.sel;
 		const path = this.notePath;
 		if (!sel || !path) return;
 		const v = this.versions[sel.pos];
 		if (!v) return;
 		const store = this.plugin.store;
-		const inst = this.instance;
 		for (const [mode, btn] of this.modeButtons) btn.toggleClass("is-active", mode === this.mode);
 		const prevScroll = this.scrollerEl.scrollTop;
-		const multi = (this.history?.devices.length ?? 0) > 1;
-		if (inst) {
-			this.info = `${inst.exact ? "Exact moment, between saves" : "Saved version"} · ${whenLabel(inst.time).replace(/ at .*/, "")} at ${timeLabel(inst.time, true)}`;
-		} else {
-			const bits = [v.isLatest && this.noteFile() ? "Current version" : whenLabel(v.time), plural(v.words, "word")];
-			if (v.name) bits.unshift(`“${v.name}”`);
-			if (multi && v.device !== this.plugin.deviceId) bits.push(v.deviceName);
-			this.info = bits.join(" · ");
-		}
+		const bits = [v.isLatest && this.noteFile() ? "Current version" : whenLabel(v.time), plural(v.words, "word")];
+		if (v.name) bits.unshift(`“${v.name}”`);
+		this.info = bits.join(" · ");
 
 		let text: string;
 		try {
-			text = inst ? inst.text : await store.getContent(v);
+			text = await store.getContent(v);
 		} catch {
 			if (token !== this.renderToken) return;
-			this.plain("", "This version was damaged on disk and can't be shown. Other versions are fine.", "warn");
+			this.plain("", "This version is damaged and can't be shown. The others are fine.", "warn");
 			return;
 		}
 		if (token !== this.renderToken) return;
@@ -1093,7 +990,6 @@ export class HistoryView extends ItemView {
 			this.setNav([]);
 			this.setStats(null);
 			this.setCaption(null);
-			this.captionEl.addClass("is-preview");
 			this.docEl.addClass("vh-preview", "markdown-rendered");
 			const comp = new Component();
 			comp.load();
@@ -1106,56 +1002,39 @@ export class HistoryView extends ItemView {
 		let oldT: string;
 		let newT: string;
 		let revertable = false;
-		if (this.mode === "changes" && inst) {
-			if (inst.base === null) {
-				this.plain(text, null);
-				return;
-			}
-			oldT = inst.base;
-			newT = text;
-			this.setCaption("changes since the moment before this session");
-		} else if (this.mode === "changes") {
+		if (this.mode === "changes") {
 			const base = sel.basePos >= 0 ? this.versions[sel.basePos] : null;
 			if (!base) {
-				this.plain(text, "first saved version");
+				this.plain(text, null);
 				return;
 			}
 			try {
 				oldT = await store.getContent(base);
 			} catch {
 				if (token !== this.renderToken) return;
-				this.plain(text, "The version before this one is damaged, so changes can't be highlighted.", "warn");
+				this.plain(text, "The version before this one is damaged, so changes can't be shown.", "warn");
 				return;
 			}
 			newT = text;
-			const item = this.items().find((i) => i.key === sel.key);
-			if (item && item.kind === "session" && item.versions.length > 1) {
-				const a = timeLabel(item.start);
-				const b = timeLabel(item.end);
-				this.setCaption(`${plural(item.versions.length, "save")}, ${a === b ? a : `${a} – ${b}`}`);
-			} else if (v.source === "restore" && v.parent !== v.pos - 1) {
-				this.setCaption(`restored from ${whenLabel(this.versions[v.parent].time)}; the versions after it are kept as a branch`);
-			} else {
-				this.setCaption(null);
-			}
+			this.setCaption(null);
 		} else {
 			const cur = await this.plugin.readNote(path);
 			if (token !== this.renderToken) return;
 			if (cur === null) {
-				this.plain(text, "This note was deleted. Restore brings it back with this text.", "warn");
+				this.plain(text, "This note was deleted. Restore brings it back.", "warn");
 				return;
 			}
 			oldT = text;
 			newT = cur;
 			revertable = true;
-			this.setCaption(cur === text ? null : "click a change to undo just that part");
+			this.setCaption(null);
 		}
 		// cuts made inside this stretch (written and cut before it ended) go where they were
-		const extra = this.mode === "changes" && !inst ? await this.placeCuts(this.selVersions(sel), oldT, newT) : { cuts: [], placed: [] };
+		const extra = this.mode === "changes" ? await this.placeCuts(this.selVersions(sel), oldT, newT) : { cuts: [], placed: [] };
 		if (token !== this.renderToken) return;
 		if (oldT === newT && !extra.cuts.length) {
 			this.injected = [];
-			this.plain(newT, this.mode === "current" ? "same as the current note" : "no changes in this version");
+			this.plain(newT, null);
 			return;
 		}
 		const base = diffTexts(oldT, newT);
@@ -1172,11 +1051,9 @@ export class HistoryView extends ItemView {
 		this.revealCuts = false;
 		if (firstCut >= 0) {
 			this.focusChange(firstCut, false);
-			const top = els[firstCut].offsetTop - this.scrollerEl.clientHeight * 0.35;
-			this.scrollerEl.scrollTop = Math.max(0, top);
+			this.scrollerEl.scrollTop = Math.max(0, els[firstCut].offsetTop - this.scrollerEl.clientHeight * 0.35);
 		} else if (scrollToFirst && els.length) {
-			const top = els[0].offsetTop - this.scrollerEl.clientHeight * 0.35;
-			this.scrollerEl.scrollTop = Math.max(0, top);
+			this.scrollerEl.scrollTop = Math.max(0, els[0].offsetTop - this.scrollerEl.clientHeight * 0.35);
 		} else {
 			this.scrollerEl.scrollTop = prevScroll;
 		}
@@ -1188,7 +1065,7 @@ export class HistoryView extends ItemView {
 		if (revertable && this.noteFile()) {
 			const title = hunk.del && hunk.ins ? "Undo this change" : hunk.del ? "Put this back" : "Remove this";
 			menu.addItem((i) => i.setTitle(title).setIcon("undo-2").onClick(() => void this.revertChange(hunk.index)));
-		} else if (hunk.del.trim() && this.noteFile() && this.sel && !this.instance) {
+		} else if (hunk.del.trim() && this.noteFile() && this.sel) {
 			// cut here: put it back into the note as it is now, where it used to be
 			const sel = this.sel;
 			const own = this.injected.find((c) => hunk.del.includes(probeOf(c.text)));
@@ -1197,11 +1074,11 @@ export class HistoryView extends ItemView {
 					i
 						.setTitle("Put back into the note")
 						.setIcon("undo-2")
-						.onClick(() => void this.putBack(own ?? { fromPos: sel.basePos, atPos: sel.pos, text: hunk.del.trim() }))
+						.onClick(() => void this.putBack(own ?? { fromPos: sel.basePos, text: hunk.del.trim() }))
 				);
 			}
 		}
-		if (hunk.del.trim()) menu.addItem((i) => i.setTitle("Copy removed text").setIcon("copy").onClick(() => void this.copy(hunk.del)));
+		if (hunk.del.trim()) menu.addItem((i) => i.setTitle("Copy deleted text").setIcon("copy").onClick(() => void this.copy(hunk.del)));
 		if (hunk.ins.trim()) menu.addItem((i) => i.setTitle("Copy added text").setIcon("copy").onClick(() => void this.copy(hunk.ins)));
 		menu.showAtMouseEvent(evt);
 	}
@@ -1224,33 +1101,11 @@ export class HistoryView extends ItemView {
 
 	// ─────────────────────────── actions ───────────────────────────
 
+	/** Word-style: the old text becomes the current text (as a new version). Nothing is lost. */
 	private async restoreSelected(): Promise<void> {
 		const v = this.sel ? this.versions[this.sel.pos] : null;
 		const path = this.notePath;
 		if (!v || !path) return;
-		const inst = this.instance;
-		if (inst) {
-			const label = `Restored the moment from ${whenLabel(inst.time).replace(/ at .*/, "")} at ${timeLabel(inst.time, true)}`;
-			try {
-				if (!this.noteFile()) {
-					await this.plugin.tracker.recreate(path, inst.text, label, inst.fork);
-				} else {
-					const res = await this.plugin.tracker.restoreContent(path, inst.text, label, inst.fork);
-					if (!res.changed) {
-						new Notice("The note already matches this moment.");
-						return;
-					}
-					undoNotice(`${label}.`, () => this.plugin.tracker.restoreContent(path, res.before, "Undid a restore", res.beforeRef));
-				}
-				this.instance = null;
-				this.followLatest = true;
-				this.sel = null;
-				await this.reload();
-			} catch (e) {
-				new Notice(`Couldn't restore: ${e instanceof Error ? e.message : e}`);
-			}
-			return;
-		}
 		let text: string;
 		try {
 			text = await this.plugin.store.getContent(v);
@@ -1275,9 +1130,7 @@ export class HistoryView extends ItemView {
 				new Notice("The note already matches this version.");
 				return;
 			}
-			undoNotice(`Restored the version from ${whenLabel(v.time)}. Everything after it is kept as a branch.`, () =>
-				this.plugin.tracker.restoreContent(path, res.before, "Undid a restore", res.beforeRef)
-			);
+			undoNotice(`${label}.`, () => this.plugin.tracker.restoreContent(path, res.before, "Undid a restore", res.beforeRef));
 			this.followLatest = true;
 			this.sel = null;
 			await this.reload();
@@ -1320,28 +1173,6 @@ export class HistoryView extends ItemView {
 		}
 	}
 
-	private async saveAsNewNote(v: TimelineVersion): Promise<void> {
-		const path = this.notePath;
-		if (!path) return;
-		let text: string;
-		try {
-			text = await this.plugin.store.getContent(v);
-		} catch {
-			new Notice("This version is damaged and can't be copied.");
-			return;
-		}
-		const dot = path.lastIndexOf(".");
-		const hasExt = dot > path.lastIndexOf("/");
-		const stem = hasExt ? path.slice(0, dot) : path;
-		const ext = hasExt ? path.slice(dot) : ".md";
-		let target = `${stem} (${fileStamp(v.time)})${ext}`;
-		for (let n = 2; this.app.vault.getAbstractFileByPath(target); n++) target = `${stem} (${fileStamp(v.time)}) ${n}${ext}`;
-		const folder = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "";
-		if (folder && !this.app.vault.getAbstractFileByPath(folder)) await this.app.vault.createFolder(folder);
-		const file = await this.app.vault.create(target, text);
-		await this.app.workspace.getLeaf("tab").openFile(file);
-	}
-
 	private async openNote(): Promise<void> {
 		const file = this.noteFile();
 		if (!file) {
@@ -1352,4 +1183,10 @@ export class HistoryView extends ItemView {
 		if (existing) this.app.workspace.setActiveLeaf(existing, { focus: true });
 		else await this.app.workspace.getLeaf("tab").openFile(file);
 	}
+}
+
+/** the local day an instant falls on */
+function moment0(t: number): string {
+	const d = new Date(t);
+	return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 }

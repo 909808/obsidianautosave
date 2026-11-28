@@ -9,6 +9,9 @@ import { hashText } from "./hash";
  *   gaps[i] is the pause before key i+1, in 10 ms units.
  *   gaps absent  → one instant edit (paste, autocomplete, Enter with indent…).
  * A minute of typing is roughly 1–2 KB.
+ *
+ * Edits that weren't typing are tagged in `k` (entry index → what it was):
+ * paste, cut, undo, redo, drop (drag and drop), complete (autocomplete).
  */
 export type TypingEntry = [number, number, number, string, number[]?];
 
@@ -18,7 +21,11 @@ export interface TypingRecording {
 	/** time of the first edit (epoch ms) */
 	s: number;
 	e: TypingEntry[];
+	/** [entry index, kind] for edits that weren't typed: paste, cut, undo, redo, drop, complete */
+	k?: [number, EditKind][];
 }
+
+export type EditKind = "paste" | "cut" | "undo" | "redo" | "drop" | "complete";
 
 /** An edit in sequential coordinates (each applies to the result of the previous one). */
 export interface TextChange {
@@ -35,6 +42,7 @@ export class TypingRecorder {
 	private start = 0;
 	private lastKey = 0;
 	private entries: TypingEntry[] = [];
+	private kinds: [number, EditKind][] = [];
 	/** entries before this index are frozen (a version may be about to take them) */
 	private sealed = 0;
 
@@ -48,21 +56,24 @@ export class TypingRecorder {
 		this.start = now;
 		this.lastKey = now;
 		this.entries = [];
+		this.kinds = [];
 		this.sealed = 0;
 	}
 
 	reset(): void {
 		this.base = null;
 		this.entries = [];
+		this.kinds = [];
 		this.sealed = 0;
 	}
 
-	record(changes: TextChange[], now: number): void {
+	/** `kind`: what the edit was, when it wasn't typing (a paste, an undo…) */
+	record(changes: TextChange[], now: number, kind?: EditKind): void {
 		if (!this.active) return;
-		changes.forEach((c, i) => this.push(c, i === 0 ? now : this.lastKey));
+		changes.forEach((c, i) => this.push(c, i === 0 ? now : this.lastKey, kind));
 	}
 
-	private push(c: TextChange, now: number): void {
+	private push(c: TextChange, now: number, kind?: EditKind): void {
 		const del = c.to - c.from;
 		const ins = c.insert;
 		if (del === 0 && !ins) return;
@@ -70,6 +81,12 @@ export class TypingRecorder {
 		const gapMs = Math.max(0, now - this.lastKey);
 		const gap = Math.min(600, Math.round(gapMs / 10));
 		this.lastKey = now;
+		if (kind) {
+			// never folded into a typed run
+			this.entries.push([Math.round(gapMs), c.from, del, ins]);
+			this.kinds.push([this.entries.length - 1, kind]);
+			return;
+		}
 		const last = this.entries.length > this.sealed ? this.entries[this.entries.length - 1] : undefined;
 		if (last && last[4] && gapMs < RUN_BREAK_MS) {
 			// next key of a typed run
@@ -104,11 +121,13 @@ export class TypingRecorder {
 		if (!this.active || mark.count === 0) return null;
 		const head = this.entries.slice(0, mark.count);
 		const rest = this.entries.slice(mark.count);
+		const headKinds = this.kinds.filter(([i]) => i < mark.count);
 		const rec: TypingRecording | null =
-			mark.length === content.length && this.base ? { b: this.base, s: this.start, e: head } : null;
+			mark.length === content.length && this.base ? { b: this.base, s: this.start, e: head, ...(headKinds.length ? { k: headKinds } : {}) } : null;
 		this.base = hashText(content);
 		this.start = mark.time;
 		this.entries = rest;
+		this.kinds = this.kinds.filter(([i]) => i >= mark.count).map(([i, k]) => [i - mark.count, k]);
 		this.sealed = 0;
 		return rec;
 	}

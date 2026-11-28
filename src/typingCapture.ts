@@ -1,7 +1,19 @@
 import { EditorView, ViewUpdate } from "@codemirror/view";
 import { editorInfoField } from "obsidian";
 import type VersionHistoryPlugin from "./main";
-import { TextChange, TypingRecorder } from "./core/typing";
+import type { Transaction } from "@codemirror/state";
+import { EditKind, TextChange, TypingRecorder } from "./core/typing";
+
+/** What an edit was, when it wasn't plain typing. */
+function editKind(tr: Transaction): EditKind | undefined {
+	if (tr.isUserEvent("input.paste")) return "paste";
+	if (tr.isUserEvent("delete.cut")) return "cut";
+	if (tr.isUserEvent("undo")) return "undo";
+	if (tr.isUserEvent("redo")) return "redo";
+	if (tr.isUserEvent("input.drop") || tr.isUserEvent("move.drop")) return "drop";
+	if (tr.isUserEvent("input.complete")) return "complete";
+	return undefined;
+}
 
 interface NoteTyping {
 	rec: TypingRecorder;
@@ -41,14 +53,18 @@ export class TypingCapture {
 			if (st.view && st.view.dom.isConnected) return; // a mirror pane of the same note
 			st.view = u.view;
 		}
-		const changes: TextChange[] = [];
-		let offset = 0;
-		u.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-			const insert = inserted.toString();
-			changes.push({ from: fromA + offset, to: toA + offset, insert });
-			offset += insert.length - (toA - fromA);
-		});
-		st.rec.record(changes, Date.now());
+		const now = Date.now();
+		for (const tr of u.transactions) {
+			if (!tr.docChanged) continue;
+			const changes: TextChange[] = [];
+			let offset = 0;
+			tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+				const insert = inserted.toString();
+				changes.push({ from: fromA + offset, to: toA + offset, insert });
+				offset += insert.length - (toA - fromA);
+			});
+			st.rec.record(changes, now, editKind(tr));
+		}
 	}
 
 	/** Call at the exact moment the editor text is read for a version. */

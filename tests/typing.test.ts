@@ -120,3 +120,20 @@ describe("typing recorder + replay", () => {
 		expect(plan.typedKeys).toBe(11);
 	});
 });
+
+describe("what an edit was", () => {
+	it("tags pastes and undos, keeps them out of typed runs, and hands the tags to the right version", () => {
+		const r = new TypingRecorder();
+		r.begin("", 0);
+		r.record([{ from: 0, to: 0, insert: "a" }], 10);
+		r.record([{ from: 1, to: 1, insert: " pasted text" }], 20, "paste");
+		r.record([{ from: 13, to: 13, insert: "b" }], 30);
+		const m = r.mark();
+		const rec = r.take(m, "a pasted textb")!;
+		expect(rec.k).toEqual([[1, "paste"]]);
+		expect(rec.e[1][3]).toBe(" pasted text");
+		r.record([{ from: 1, to: 13, insert: "" }], 40, "undo");
+		const rec2 = r.take(r.mark(), "ab")!;
+		expect(rec2.k).toEqual([[0, "undo"]]);
+	});
+});

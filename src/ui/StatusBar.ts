@@ -2,16 +2,14 @@ import { icon as setIconSafe } from "./icons";
 import type VersionHistoryPlugin from "../main";
 import { whenLabel } from "../time";
 
-/** The little "✓ Saved" indicator at the bottom of the window, like Word's title bar. */
+/** The little save indicator at the bottom of the window: just an icon, so nothing shifts. The words are in its tooltip. */
 export class StatusBar {
 	private iconEl: HTMLElement;
-	private textEl: HTMLElement;
 	private lastIcon = "";
 
 	constructor(private plugin: VersionHistoryPlugin, private el: HTMLElement) {
 		el.addClass("vh-status", "mod-clickable");
 		this.iconEl = el.createSpan({ cls: "vh-status-icon" });
-		this.textEl = el.createSpan({ cls: "vh-status-text" });
 		el.setAttr("data-tooltip-position", "top");
 		el.addEventListener("click", () => {
 			if (!this.plugin.settings.enabled) {
@@ -40,8 +38,7 @@ export class StatusBar {
 		if (!settings.enabled) {
 			this.el.addClass("is-state-off");
 			this.icon("pause-circle");
-			this.textEl.setText("AutoSave off");
-			this.el.setAttr("aria-label", "AutoSave is off — click to turn it on");
+			this.el.setAttr("aria-label", "AutoSave is off. Click to turn it on.");
 			return;
 		}
 		const s = tracker.getStatus(file.path);
@@ -50,23 +47,19 @@ export class StatusBar {
 			case "pending":
 			case "saving":
 				this.icon("loader");
-				this.textEl.setText("Saving…");
-				this.el.setAttr("aria-label", "Saving a new version…");
+				this.el.setAttr("aria-label", "Saving…");
 				break;
 			case "error":
 				this.icon("alert-triangle");
-				this.textEl.setText("Not saved");
-				this.el.setAttr("aria-label", `The last version couldn't be saved: ${s.error ?? "unknown error"}. Retrying automatically — your note itself is safe.`);
+				this.el.setAttr("aria-label", `Not saved: ${s.error ?? "unknown error"}. Retrying; your note itself is safe.`);
 				break;
 			default:
 				if (s.lastSaved) {
 					this.icon("check");
-					this.textEl.setText("Saved");
-					this.el.setAttr("aria-label", `All changes saved · last version ${whenLabel(s.lastSaved)}\nClick to open version history`);
+					this.el.setAttr("aria-label", `Saved ${whenLabel(s.lastSaved)}`);
 				} else {
 					this.icon("history");
-					this.textEl.setText("AutoSave on");
-					this.el.setAttr("aria-label", "Every change to this note will be saved. Click to open version history.");
+					this.el.setAttr("aria-label", "AutoSave on");
 				}
 		}
 	}

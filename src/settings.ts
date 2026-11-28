@@ -24,14 +24,8 @@ export interface VHSettings {
 	defaultMode: ViewMode;
 	/** hide long unchanged stretches in the changes view */
 	collapseUnchanged: boolean;
-	/** keep a key-by-key record of typing so a moment can be replayed */
+	/** keep a key-by-key record of typing (with timing) alongside each version */
 	recordTyping: boolean;
-	/** how typing plays back when you open a moment in Lanes */
-	replay: "loop" | "once" | "off";
-	/** playback speed (1 = the real speed you typed at) */
-	replaySpeed: number;
-	/** shorten long pauses during playback */
-	skipPauses: boolean;
 }
 
 export const DEFAULT_SETTINGS: VHSettings = {
@@ -49,9 +43,6 @@ export const DEFAULT_SETTINGS: VHSettings = {
 	defaultMode: "changes",
 	collapseUnchanged: false,
 	recordTyping: true,
-	replay: "loop",
-	replaySpeed: 1,
-	skipPauses: true,
 };
 
 export function parseExtensions(s: string): string[] {

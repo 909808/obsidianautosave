@@ -2,7 +2,8 @@ import { MarkdownView, Notice, Platform, Plugin, TFile, View, normalizePath } fr
 import { HistoryStore } from "./core/store";
 import { DEFAULT_SETTINGS, VHSettings } from "./settings";
 import { Tracker } from "./tracker";
-import { HistoryView, VIEW_TYPE_HISTORY } from "./ui/HistoryView";
+import { HistoryState, HistoryView, VIEW_TYPE_HISTORY } from "./ui/HistoryView";
+import { SearchAllModal } from "./ui/SearchAllModal";
 import { DeletedNotesModal, TextPromptModal } from "./ui/modals";
 import { VHSettingTab } from "./ui/SettingsTab";
 import { StatusBar } from "./ui/StatusBar";
@@ -43,7 +44,6 @@ export default class VersionHistoryPlugin extends Plugin {
 	}
 
 	onunload(): void {
-		document.body.removeClass("vh-history-active");
 		void this.tracker.flushAll();
 		for (const el of this.headerButtons.values()) el.remove();
 		this.headerButtons.clear();
@@ -63,14 +63,7 @@ export default class VersionHistoryPlugin extends Plugin {
 				this.statusBar?.update();
 			})
 		);
-		this.registerEvent(
-			workspace.on("active-leaf-change", (leaf) => {
-				this.statusBar?.update();
-				// the status bar floats over the bottom right; give the history tab the whole space
-				document.body.toggleClass("vh-history-active", leaf?.view.getViewType() === VIEW_TYPE_HISTORY);
-			})
-		);
-		document.body.toggleClass("vh-history-active", workspace.getActiveViewOfType(HistoryView) !== null);
+		this.registerEvent(workspace.on("active-leaf-change", () => this.statusBar?.update()));
 		this.registerEvent(workspace.on("layout-change", () => this.refreshHeaderButtons()));
 		this.registerEvent(tracker.on("status", () => this.statusBar?.update()));
 		this.registerEvent(
@@ -131,6 +124,13 @@ export default class VersionHistoryPlugin extends Plugin {
 				if (!checking) void this.openHistory(f.path);
 				return true;
 			},
+		});
+
+		this.addCommand({
+			id: "search-all-history",
+			name: "Search version history (all notes)",
+			icon: "search",
+			callback: () => new SearchAllModal(this.app, this).open(),
 		});
 
 		this.addCommand({
@@ -327,19 +327,22 @@ export default class VersionHistoryPlugin extends Plugin {
 		await this.openHistory(f.path);
 	}
 
-	async openHistory(path: string): Promise<void> {
+	/** Open a note's history; optionally searching it for `query`, at version `version`. */
+	async openHistory(path: string, opts: { query?: string; version?: string } = {}): Promise<void> {
 		// make sure the very latest text is in history before showing it
 		if (this.settings.enabled && this.app.vault.getAbstractFileByPath(path) instanceof TFile) {
 			await this.tracker.capture(path);
 		}
 		const { workspace } = this.app;
+		const state: HistoryState & Record<string, unknown> = { path, ...opts };
 		const existing = workspace.getLeavesOfType(VIEW_TYPE_HISTORY).find((l) => (l.view as HistoryView).notePath === path);
 		if (existing) {
 			workspace.setActiveLeaf(existing, { focus: true });
+			if (opts.query !== undefined || opts.version) await existing.view.setState(state, { history: false });
 			return;
 		}
 		const leaf = workspace.getLeaf("tab");
-		await leaf.setViewState({ type: VIEW_TYPE_HISTORY, active: true, state: { path } });
+		await leaf.setViewState({ type: VIEW_TYPE_HISTORY, active: true, state });
 		workspace.setActiveLeaf(leaf, { focus: true });
 	}
 
