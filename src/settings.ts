@@ -21,6 +21,8 @@ export interface VHSettings {
 	sessionGapMinutes: number;
 	showStatusBar: boolean;
 	showHeaderButton: boolean;
+	/** the history icon in Obsidian's left sidebar (ribbon) */
+	showRibbonIcon: boolean;
 	defaultMode: ViewMode;
 	/** hide long unchanged stretches in the changes view */
 	collapseUnchanged: boolean;
@@ -42,6 +44,7 @@ export const DEFAULT_SETTINGS: VHSettings = {
 	sessionGapMinutes: 15,
 	showStatusBar: true,
 	showHeaderButton: true,
+	showRibbonIcon: true,
 	defaultMode: "changes",
 	collapseUnchanged: false,
 	recordTyping: true,

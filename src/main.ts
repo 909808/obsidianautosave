@@ -24,6 +24,12 @@ export default class VersionHistoryPlugin extends Plugin {
 	deviceId = "";
 	deviceName = "";
 	private headerButtons = new Map<View, HTMLElement>();
+	private ribbonIcon: HTMLElement | null = null;
+
+	/** Show or hide the history icon in the left sidebar. */
+	refreshRibbonIcon(): void {
+		if (this.ribbonIcon) this.ribbonIcon.style.display = this.settings.showRibbonIcon ? "" : "none";
+	}
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -38,7 +44,8 @@ export default class VersionHistoryPlugin extends Plugin {
 		this.registerEditorExtension(this.typing.extension());
 
 		this.registerView(VIEW_TYPE_HISTORY, (leaf) => new HistoryView(leaf, this));
-		this.addRibbonIcon("history", "Version history", () => void this.openHistoryForActive());
+		this.ribbonIcon = this.addRibbonIcon("history", "Version history", () => void this.openHistoryForActive());
+		this.refreshRibbonIcon();
 		this.addSettingTab(new VHSettingTab(this.app, this));
 		this.statusBar = new StatusBar(this, this.addStatusBarItem());
 		this.registerCommands();

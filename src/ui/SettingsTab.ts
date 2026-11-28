@@ -106,30 +106,6 @@ export class VHSettingTab extends PluginSettingTab {
 		new Setting(containerEl).setName("Safety").setHeading();
 
 		new Setting(containerEl)
-			.setName("Warn about large deletions")
-			.setDesc("If much of a note disappears at once — a slip, or a sync overwriting it — you'll be offered a way to review it.")
-			.addToggle((t) =>
-				t.setValue(s.deletionGuard).onChange(async (v) => {
-					s.deletionGuard = v;
-					await save();
-				})
-			);
-
-		new Setting(containerEl)
-			.setName("Warning threshold")
-			.setDesc("Share of the note that has to vanish at once.")
-			.addSlider((sl) =>
-				sl
-					.setLimits(20, 90, 10)
-					.setValue(s.deletionThreshold)
-					.setDynamicTooltip()
-					.onChange(async (v) => {
-						s.deletionThreshold = v;
-						await save();
-					})
-			);
-
-		new Setting(containerEl)
 			.setName("Deleted notes")
 			.setDesc("Deleted notes keep their history and can be brought back.")
 			.addButton((b) => b.setButtonText("Browse").onClick(() => new DeletedNotesModal(p).open()));
@@ -156,6 +132,41 @@ export class VHSettingTab extends PluginSettingTab {
 				p.refreshHeaderButtons();
 			})
 		);
+
+		new Setting(containerEl).setName("Sidebar icon").addToggle((t) =>
+			t.setValue(s.showRibbonIcon).onChange(async (v) => {
+				s.showRibbonIcon = v;
+				await save();
+				p.refreshRibbonIcon();
+			})
+		);
+
+		new Setting(containerEl)
+			.setName("Notify when a lot is deleted at once")
+			.setDesc("A pop-up when much of a note disappears in one go (a slip, or a sync overwriting it). Everything is still saved in history either way.")
+			.addToggle((t) =>
+				t.setValue(s.deletionGuard).onChange(async (v) => {
+					s.deletionGuard = v;
+					await save();
+					this.display();
+				})
+			);
+
+		if (s.deletionGuard) {
+			new Setting(containerEl)
+				.setName("How much counts as a lot")
+				.setDesc("Share of the note that has to vanish at once.")
+				.addSlider((sl) =>
+					sl
+						.setLimits(20, 90, 10)
+						.setValue(s.deletionThreshold)
+						.setDynamicTooltip()
+						.onChange(async (v) => {
+							s.deletionThreshold = v;
+							await save();
+						})
+				);
+		}
 
 		new Setting(containerEl).setName("Open history in").addDropdown((d) =>
 			d
