@@ -2,7 +2,7 @@ import { Component, ItemView, MarkdownRenderer, MarkdownView, Menu, Notice, TFil
 import type VersionHistoryPlugin from "../main";
 import type { ViewMode } from "../settings";
 import type { NoteHistory } from "../core/store";
-import { DayGroup, SessionItem, TimelineItem, TimelineVersion, buildTimeline, visibleVersions } from "../core/timeline";
+import { Branch, DayGroup, SessionItem, TimelineItem, TimelineVersion, buildTimeline, buildVersions } from "../core/timeline";
 import { Hunk, Piece, diffStats, diffTexts, newText, revertHunk } from "../core/textdiff";
 import { renderDiff } from "./diffRender";
 import { TextPromptModal, undoNotice } from "./modals";
@@ -30,6 +30,7 @@ export class HistoryView extends ItemView {
 
 	private history: NoteHistory | null = null;
 	private versions: TimelineVersion[] = [];
+	private branches: Branch[] = [];
 	private days: DayGroup[] = [];
 	private sel: Selection | null = null;
 	private followLatest = true;
@@ -237,7 +238,9 @@ export class HistoryView extends ItemView {
 		}
 		if (token !== this.loadToken || path !== this.notePath) return;
 		this.history = h;
-		this.versions = visibleVersions(h.versions);
+		const tl = buildVersions(h.versions);
+		this.versions = tl.versions;
+		this.branches = tl.branches;
 		this.days = buildTimeline(this.versions, this.plugin.settings.sessionGapMinutes * 60_000);
 		this.renderTitle();
 		this.renderList();
@@ -250,7 +253,7 @@ export class HistoryView extends ItemView {
 	}
 
 	private itemSelection(item: TimelineItem): Selection {
-		if (item.kind === "named") return { pos: item.version.pos, basePos: item.version.pos - 1, key: item.key };
+		if (item.kind === "named") return { pos: item.version.pos, basePos: item.version.parent, key: item.key };
 		const last = item.versions[item.versions.length - 1];
 		return { pos: last.pos, basePos: item.basePos, key: item.key };
 	}
@@ -258,7 +261,7 @@ export class HistoryView extends ItemView {
 	private findSelection(key: string): Selection | null {
 		for (const item of this.items()) if (item.key === key) return this.itemSelection(item);
 		const v = this.versions.find((x) => x.id === key);
-		return v ? { pos: v.pos, basePos: v.pos - 1, key } : null;
+		return v ? { pos: v.pos, basePos: v.parent, key } : null;
 	}
 
 	private restoreSelection(): void {
@@ -377,10 +380,77 @@ export class HistoryView extends ItemView {
 		return "Edited";
 	}
 
+	/** Which branch lines pass through each row of the list (only when there are branches). */
+	private laneLayout(rows: TimelineItem[]): Map<string, { lanes: number[]; own: number; start: boolean; end: boolean; join: number | null }> | null {
+		if (this.branches.length < 2) return null;
+		const rowOf = new Map<number, number>();
+		rows.forEach((item, r) => {
+			for (const v of item.kind === "named" ? [item.version] : item.versions) rowOf.set(v.pos, r);
+		});
+		const spans: { lane: number; top: number; bottom: number; join: number | null; fork: boolean }[] = [];
+		for (const b of this.branches) {
+			const rs = b.versions.map((p) => rowOf.get(p)).filter((r): r is number => r !== undefined);
+			if (!rs.length) continue;
+			const top = Math.min(...rs);
+			let bottom = Math.max(...rs);
+			let join: number | null = null;
+			if (b.from >= 0 && rowOf.has(b.from)) {
+				join = rowOf.get(b.from)!;
+				bottom = Math.max(bottom, join);
+			}
+			spans.push({ lane: b.lane, top, bottom, join, fork: !b.isCurrent });
+		}
+		const out = new Map<string, { lanes: number[]; own: number; start: boolean; end: boolean; join: number | null }>();
+		rows.forEach((item, r) => {
+			const lanes: number[] = [];
+			let join: number | null = null;
+			for (const sp of spans) {
+				if (r < sp.top || r > sp.bottom) continue;
+				if (sp.join === r && sp.lane !== item.lane) join = sp.lane;
+				else lanes.push(sp.lane);
+			}
+			const mine = spans.find((sp) => sp.lane === item.lane && r >= sp.top && r <= sp.bottom);
+			out.set(item.key, {
+				lanes: [...new Set(lanes)],
+				own: item.lane,
+				start: !!mine && mine.top === r,
+				end: !!mine && mine.bottom === r && mine.join === null,
+				join,
+			});
+		});
+		return out;
+	}
+
+	private drawLanes(row: HTMLElement, info: { lanes: number[]; own: number; start: boolean; end: boolean; join: number | null }, dot = true): void {
+		const g = row.createDiv({ cls: "vh-lanes" });
+		const x = (l: number) => 7 + l * 11;
+		for (const l of info.lanes) {
+			const line = g.createDiv({ cls: l > 0 ? "vh-lane is-fork" : "vh-lane" });
+			line.style.left = `${x(l)}px`;
+			if (dot && l === info.own && info.start) line.addClass("is-start");
+			if (dot && l === info.own && info.end) line.addClass("is-end");
+		}
+		if (info.join !== null) {
+			const elbow = g.createDiv({ cls: "vh-lane-join" });
+			elbow.style.left = `${x(info.own)}px`;
+			elbow.style.width = `${x(info.join) - x(info.own)}px`;
+		}
+		if (dot) {
+			const d = g.createDiv({ cls: info.own > 0 ? "vh-lane-dot is-fork" : "vh-lane-dot" });
+			d.style.left = `${x(info.own)}px`;
+		}
+	}
+
 	private renderList(): void {
 		const el = this.listEl;
 		el.empty();
 		const multi = (this.history?.devices.length ?? 0) > 1;
+		const visible: TimelineItem[] = [];
+		for (const day of this.days) for (const i of day.items) if (!this.namedOnly || i.kind === "named") visible.push(i);
+		const lanes = this.laneLayout(visible);
+		const maxLane = this.branches.reduce((m, b) => Math.max(m, b.lane), 0);
+		el.toggleClass("has-lanes", !!lanes);
+		el.style.setProperty("--vh-lanes-w", `${14 + maxLane * 11}px`);
 		let any = false;
 		for (const day of this.days) {
 			const items = this.namedOnly ? day.items.filter((i) => i.kind === "named") : day.items;
@@ -389,9 +459,15 @@ export class HistoryView extends ItemView {
 			const group = el.createDiv({ cls: "vh-group" });
 			group.createDiv({ cls: "vh-group-title", text: dayLabel(day.day) });
 			for (const item of items) {
+				const before = group.childElementCount;
 				if (item.kind === "named") this.renderRow(group, item.version, item.key, { named: true, multi });
 				else if (item.versions.length === 1) this.renderRow(group, item.versions[0], item.key, { multi });
 				else this.renderSession(group, item, multi);
+				const info = lanes?.get(item.key);
+				if (info) {
+					const added = Array.from(group.children).slice(before) as HTMLElement[];
+					added.forEach((node, i) => this.drawLanes(node, i === 0 ? info : { ...info, start: false, end: false, join: null }, i === 0));
+				}
 			}
 		}
 		if (!any && this.versions.length) {
@@ -421,13 +497,18 @@ export class HistoryView extends ItemView {
 			const bits: string[] = [];
 			if (opts.named) bits.push(timeLabel(v.time));
 			if (v.isLatest) bits.push("Current");
-			bits.push(v.unchanged ? "No changes" : this.wordText(v.pos === 0 ? null : v.wordDelta, v.words));
-			const s = this.secondary(v);
-			if (s) bits.push(s);
+			if (v.source === "restore" && v.parent >= 0 && v.parent !== v.pos - 1) {
+				bits.push(`Restored from ${timeLabel(this.versions[v.parent].time)}`);
+			} else {
+				bits.push(v.unchanged ? "No changes" : this.wordText(v.pos === 0 ? null : v.wordDelta, v.words));
+				const s = this.secondary(v);
+				if (s) bits.push(s);
+			}
+			if (!this.branches[v.branch]?.isCurrent) bits.push("Branch");
 			if (opts.multi && v.device !== this.plugin.deviceId && v.source !== "external") bits.push(v.deviceName);
 			meta.setText(bits.join(" · "));
 		}
-		row.addEventListener("click", () => this.select({ pos: v.pos, basePos: v.pos - 1, key }));
+		row.addEventListener("click", () => this.select({ pos: v.pos, basePos: v.parent, key }));
 		row.addEventListener("contextmenu", (e) => this.versionMenu(e, v));
 	}
 
@@ -453,6 +534,7 @@ export class HistoryView extends ItemView {
 		if (last.isLatest) bits.push("Current");
 		bits.push(this.wordText(s.basePos < 0 ? null : s.wordDelta, last.words));
 		bits.push(plural(s.versions.length, "save"));
+		if (!this.branches[last.branch]?.isCurrent) bits.push("Branch");
 		if (multi && last.device !== this.plugin.deviceId) bits.push(last.deviceName);
 		text.createDiv({ cls: "vh-item-meta", text: bits.join(" · ") });
 		row.addEventListener("click", () => this.select(this.itemSelection(s)));
@@ -478,7 +560,7 @@ export class HistoryView extends ItemView {
 		if (this.canRestore(v)) {
 			menu.addItem((i) =>
 				i.setTitle("Restore").setIcon("rotate-ccw").onClick(() => {
-					this.select({ pos: v.pos, basePos: v.pos - 1, key: v.id });
+					this.select({ pos: v.pos, basePos: v.parent, key: v.id });
 					void this.restoreSelected();
 				})
 			);
@@ -486,7 +568,7 @@ export class HistoryView extends ItemView {
 		menu.addItem((i) =>
 			i.setTitle("Compare with current").setIcon("git-compare").onClick(() => {
 				this.mode = "current";
-				this.select({ pos: v.pos, basePos: v.pos - 1, key: v.id });
+				this.select({ pos: v.pos, basePos: v.parent, key: v.id });
 			})
 		);
 		menu.addItem((i) => i.setTitle(v.name ? "Rename version…" : "Name this version…").setIcon("bookmark").onClick(() => this.nameVersion(v)));
@@ -502,8 +584,9 @@ export class HistoryView extends ItemView {
 	private step(dir: number): void {
 		if (!this.sel) return;
 		const pos = Math.min(this.versions.length - 1, Math.max(0, this.sel.pos + dir));
-		if (pos === this.sel.pos && this.sel.basePos === pos - 1) return;
-		this.select({ pos, basePos: pos - 1, key: this.versions[pos].id });
+		const v = this.versions[pos];
+		if (pos === this.sel.pos && this.sel.basePos === v.parent) return;
+		this.select({ pos, basePos: v.parent, key: v.id });
 	}
 
 	private onKey(e: KeyboardEvent): void {
@@ -534,31 +617,39 @@ export class HistoryView extends ItemView {
 
 	private travelCards(): TravelCard[] {
 		const items = this.items().slice().reverse(); // oldest → newest
+		const cardOf = new Map<number, number>();
+		items.forEach((item, i) => {
+			for (const v of item.kind === "named" ? [item.version] : item.versions) cardOf.set(v.pos, i);
+		});
 		return items.map((item) => {
 			const versions = item.kind === "named" ? [item.version] : item.versions;
 			const first = versions[0];
 			const last = versions[versions.length - 1];
-			const before = first.pos > 0 ? this.versions[first.pos - 1] : null;
+			const before = first.parent >= 0 ? this.versions[first.parent] : null;
 			const day = localDayKey(last.time);
-			let title = whenLabel(last.time);
-			if (versions.length > 1 && timeLabel(first.time) !== timeLabel(last.time)) {
-				title = `${whenLabel(first.time).replace(/ at .*/, "")}, ${timeLabel(first.time)} – ${timeLabel(last.time)}`;
-			}
+			const a = timeLabel(first.time);
+			const b = timeLabel(last.time);
+			const short = versions.length > 1 && a !== b ? `${a} – ${b}` : b;
+			const title = versions.length > 1 && a !== b ? `${whenLabel(first.time).replace(/ at .*/, "")}, ${a} – ${b}` : whenLabel(last.time);
 			const bits: string[] = [];
 			if (item.kind === "named") bits.push(item.version.name ?? "");
 			const delta = before ? last.words - before.words : null;
-			bits.push(last.unchanged && versions.length === 1 ? "No changes" : this.wordText(delta, last.words));
+			if (last.source === "restore" && before && versions.length === 1) bits.push(`Restored from ${timeLabel(before.time)}`);
+			else bits.push(last.unchanged && versions.length === 1 ? "No changes" : this.wordText(delta, last.words));
 			if (versions.length > 1) bits.push(plural(versions.length, "save"));
-			const s = this.secondary(last);
+			const s = last.source === "restore" ? null : this.secondary(last);
 			if (s) bits.push(s);
 			return {
 				key: item.key,
 				versions,
 				before,
+				parentCard: before ? cardOf.get(before.pos) ?? -1 : -1,
 				title,
+				short,
 				meta: bits.join("  ·  "),
-				tick: versions.length > 1 ? `${timeLabel(first.time)} – ${timeLabel(last.time)}` : timeLabel(last.time),
 				dayLabel: dayLabel(day),
+				lane: last.lane,
+				isFork: !this.branches[last.branch]?.isCurrent,
 				isLatest: last.isLatest,
 			};
 		});
@@ -578,6 +669,7 @@ export class HistoryView extends ItemView {
 		this.contentEl.addClass("is-traveling");
 		let restoring = false;
 		this.travel = new TimeTravel(this.contentEl, {
+			noteName: this.noteName(),
 			getContent: (v) => this.plugin.store.getContent(v),
 			getTyping: (v) => this.plugin.store.getTyping(v),
 			replayMode: () => this.plugin.settings.replay,
@@ -586,7 +678,7 @@ export class HistoryView extends ItemView {
 				const last = c.versions[c.versions.length - 1];
 				restoring = true;
 				this.closeTravel(true, c);
-				this.select({ pos: last.pos, basePos: last.pos - 1, key: c.key }, { render: false });
+				this.select({ pos: last.pos, basePos: last.parent, key: c.key }, { render: false });
 				void this.restoreSelected();
 			},
 			onClose: (c) => {
@@ -756,8 +848,16 @@ export class HistoryView extends ItemView {
 				return;
 			}
 			newT = text;
-			const span = sel.pos - sel.basePos;
-			this.setCaption(span > 1 ? `${plural(span, "save")}, ${timeLabel(this.versions[sel.basePos + 1].time)} – ${timeLabel(v.time)}` : null);
+			const item = this.items().find((i) => i.key === sel.key);
+			if (item && item.kind === "session" && item.versions.length > 1) {
+				const a = timeLabel(item.start);
+				const b = timeLabel(item.end);
+				this.setCaption(`${plural(item.versions.length, "save")}, ${a === b ? a : `${a} – ${b}`}`);
+			} else if (v.source === "restore" && v.parent !== v.pos - 1) {
+				this.setCaption(`Restored from ${whenLabel(this.versions[v.parent].time)} — the versions after it are kept as a branch`);
+			} else {
+				this.setCaption(null);
+			}
 		} else {
 			const cur = await this.plugin.readNote(path);
 			if (token !== this.renderToken) return;
@@ -833,7 +933,7 @@ export class HistoryView extends ItemView {
 		const label = `Restored the version from ${whenLabel(v.time)}`;
 		try {
 			if (!this.noteFile()) {
-				const file = await this.plugin.tracker.recreate(path, text, label);
+				const file = await this.plugin.tracker.recreate(path, text, label, { time: v.time, hash: v.hash });
 				new Notice(`“${file.basename}” is back.`);
 				if (file.path !== path) await this.plugin.openHistory(file.path);
 				else {
@@ -842,12 +942,14 @@ export class HistoryView extends ItemView {
 				}
 				return;
 			}
-			const res = await this.plugin.tracker.restoreContent(path, text, label);
+			const res = await this.plugin.tracker.restoreContent(path, text, label, { time: v.time, hash: v.hash });
 			if (!res.changed) {
 				new Notice("The note already matches this version.");
 				return;
 			}
-			undoNotice(`Restored the version from ${whenLabel(v.time)}.`, () => this.plugin.tracker.restoreContent(path, res.before, "Undid a restore"));
+			undoNotice(`Restored the version from ${whenLabel(v.time)}. Everything after it is kept as a branch.`, () =>
+				this.plugin.tracker.restoreContent(path, res.before, "Undid a restore", res.beforeRef)
+			);
 			this.followLatest = true;
 			this.sel = null;
 			await this.reload();

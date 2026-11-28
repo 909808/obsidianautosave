@@ -38,6 +38,8 @@ export interface CaptureOptions {
 	force?: boolean;
 	/** read the file from disk instead of from an open editor */
 	fromDisk?: boolean;
+	/** the version this text was restored from (starts a branch) */
+	forkOf?: { time: number; hash: string } | null;
 }
 
 export class NoteChangedError extends Error {
@@ -390,7 +392,13 @@ export class Tracker extends Events {
 
 			const prevLength = st.lastHash !== null ? st.lastLength : null;
 			const typing = typingMark ? this.plugin.typing?.take(path, typingMark, content) ?? null : null;
-			const v = await this.store.appendVersion(path, content, { source, name: opts.name, message: opts.message, typing });
+			const v = await this.store.appendVersion(path, content, {
+				source,
+				name: opts.name,
+				message: opts.message,
+				typing,
+				forkOf: opts.forkOf ?? null,
+			});
 			st.lastHash = hash;
 			st.lastLength = content.length;
 			st.lastWords = v.words;
@@ -476,17 +484,29 @@ export class Tracker extends Events {
 	}
 
 	/** Replace the note with older text. The current text is saved first, so this is always undoable. */
-	restoreContent(path: string, content: string, message: string): Promise<{ before: string; changed: boolean }> {
+	/**
+	 * Replace the note with older text. The current text is saved first, and
+	 * the restored version is recorded as a new branch from `forkOf`, so the
+	 * versions you moved past stay intact on their own branch.
+	 */
+	restoreContent(
+		path: string,
+		content: string,
+		message: string,
+		forkOf: { time: number; hash: string } | null = null
+	): Promise<{ before: string; changed: boolean; beforeRef: { time: number; hash: string } | null }> {
 		return this.lock(path, async () => {
 			const file = this.app.vault.getAbstractFileByPath(path);
 			if (!(file instanceof TFile)) throw new Error("The note no longer exists.");
 			await this.saveOpenEditors(path);
 			await this.captureInner(path, { fromDisk: true });
+			const st = this.state(path);
+			const beforeRef = st.lastHash ? { time: st.lastSaved, hash: st.lastHash } : null;
 			const before = await this.app.vault.read(file);
-			if (before === content) return { before, changed: false };
+			if (before === content) return { before, changed: false, beforeRef };
 			await this.writeContent(file, () => content);
-			await this.captureInner(path, { source: "restore", message, fromDisk: true });
-			return { before, changed: true };
+			await this.captureInner(path, { source: "restore", message, fromDisk: true, forkOf });
+			return { before, changed: true, beforeRef };
 		});
 	}
 
@@ -508,7 +528,7 @@ export class Tracker extends Events {
 	}
 
 	/** Recreate a deleted note from history. */
-	async recreate(path: string, content: string, message: string): Promise<TFile> {
+	async recreate(path: string, content: string, message: string, forkOf: { time: number; hash: string } | null = null): Promise<TFile> {
 		const vault = this.app.vault;
 		let target = path;
 		if (vault.getAbstractFileByPath(target)) {
@@ -520,7 +540,7 @@ export class Tracker extends Events {
 		const folder = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "";
 		if (folder && !vault.getAbstractFileByPath(folder)) await vault.createFolder(folder);
 		const file = await vault.create(target, content);
-		await this.capture(target, { source: "restore", message, fromDisk: true });
+		await this.capture(target, { source: "restore", message, fromDisk: true, forkOf: target === path ? forkOf : null });
 		return file;
 	}
 

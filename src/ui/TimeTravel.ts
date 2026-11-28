@@ -1,25 +1,28 @@
-import { buildReplay, ReplayPart } from "../core/typing";
+import { buildReplay, ReplayPart, TypingRecording } from "../core/typing";
 import type { TimelineVersion } from "../core/timeline";
-import type { TypingRecording } from "../core/typing";
 import { ReplayPlayer } from "./replay";
 import { icon as setIcon } from "./icons";
 
-
-/** One window in the stack: a single save, a named version, or a whole editing session. */
+/** One panel in the field: a single save, a named version, or an editing session. */
 export interface TravelCard {
 	key: string;
 	/** versions in this card, oldest → newest (the card shows the last one) */
 	versions: TimelineVersion[];
-	/** the version just before this card, or null */
+	/** the version this card grew from, or null */
 	before: TimelineVersion | null;
+	/** index of the card that contains `before`, or -1 */
+	parentCard: number;
 	title: string;
+	short: string;
 	meta: string;
-	tick: string;
 	dayLabel: string;
+	lane: number;
+	isFork: boolean;
 	isLatest: boolean;
 }
 
 export interface TravelHost {
+	noteName: string;
 	getContent(v: TimelineVersion): Promise<string>;
 	getTyping(v: TimelineVersion): Promise<TypingRecording | null>;
 	replayMode(): "loop" | "once" | "off";
@@ -28,84 +31,145 @@ export interface TravelHost {
 	onClose(card: TravelCard | null): void;
 }
 
-const DEPTH = 7; // windows visible behind the front one
+// world units
+const SPACING = 250; // between neighbouring moments
+const LANE_RISE = 34; // a branch sits a little higher…
+const LANE_BACK = 380; // …and further back on the field, like a parallel timeline
+const PW = 300;
+const PH = 206;
+const VIEW_YAW = -48; // the timeline runs back and to the left, into the past
+const YAW = 30; // panels turn back toward you
+const PX_PER_CARD = 230; // drag distance for one step
+
 const reduceMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
-/**
- * "Time Travel": versions as a stack of windows receding into depth.
- * Movement uses a critically-damped spring, so it glides and settles like
- * macOS animations instead of jumping.
- */
+class Spring {
+	vel = 0;
+	target: number;
+	constructor(public value: number, private k = 170, private zeta = 1) {
+		this.target = value;
+	}
+	step(dt: number): void {
+		const c = 2 * Math.sqrt(this.k) * this.zeta;
+		while (dt > 0) {
+			const h = Math.min(dt, 1 / 240);
+			this.vel += (this.k * (this.target - this.value) - c * this.vel) * h;
+			this.value += this.vel * h;
+			dt -= h;
+		}
+	}
+	get settled(): boolean {
+		return Math.abs(this.target - this.value) < 0.0015 && Math.abs(this.vel) < 0.003;
+	}
+	snap(): void {
+		this.value = this.target;
+		this.vel = 0;
+	}
+}
+
+interface Plane {
+	el: HTMLElement;
+	face: HTMLElement;
+	text: HTMLElement;
+	shadow: HTMLElement;
+	key: string;
+}
+
 export class TimeTravel {
 	readonly el: HTMLElement;
-	private stage: HTMLElement;
-	private space: HTMLElement;
-	private rail: HTMLElement;
-	private railTicks: HTMLElement;
-	private railHover: HTMLElement;
-	private whenEl: HTMLElement;
-	private metaEl: HTMLElement;
-	private restoreBtn: HTMLButtonElement;
+	private world: HTMLElement;
+	private scene: HTMLElement;
+	private floor: HTMLElement;
+	private svg: SVGSVGElement;
+	private hint: HTMLElement;
+	private reader: HTMLElement;
+	private rWhen: HTMLElement;
+	private rMeta: HTMLElement;
+	private rTag: HTMLElement;
+	private rBody: HTMLElement;
+	private rFill: HTMLElement;
+	private rPlay: HTMLElement;
+	private rInfo: HTMLElement;
+	private rRestore: HTMLButtonElement;
+	private graph: HTMLElement;
+	private graphSvg: SVGSVGElement;
+	private graphRows: HTMLElement;
+
 	private cards: TravelCard[] = [];
-	private nodes = new Map<number, HTMLElement>();
+	private planes = new Map<number, Plane>();
 	private content = new Map<string, string>();
 	private loading = new Set<string>();
-	private pos = 0;
-	private vel = 0;
+	private anchors: string[] = [];
+
+	private pos = new Spring(0, 160);
+	private lane = new Spring(0, 120);
+	private tiltX = new Spring(0, 60);
+	private tiltY = new Spring(0, 60);
 	private target = 0;
 	private raf = 0;
 	private lastFrame = 0;
 	private settledAt = -1;
+	private shown = -1;
+	private shownKey = "";
+	private drag: { x: number; pos: number; lastX: number; lastT: number; vel: number; moved: boolean } | null = null;
+	private wheelTimer = 0;
 	private player: ReplayPlayer | null = null;
 	private playerIndex = -1;
 	private replayToken = 0;
-	private wheelAcc = 0;
-	private wheelLast = 0;
 	private resize: ResizeObserver;
-	private ticks: { el: HTMLElement; y: number; index: number }[] = [];
 	private closing = false;
+	private interacted = false;
+	private rowY: number[] = [];
 
 	constructor(parent: HTMLElement, private host: TravelHost) {
+		const svgNS = "http://www.w3.org/2000/svg";
 		this.el = parent.createDiv({ cls: "vh-tt", attr: { tabindex: "-1" } });
-		this.stage = this.el.createDiv({ cls: "vh-tt-stage" });
-		this.space = this.stage.createDiv({ cls: "vh-tt-space" });
 
-		const nav = this.el.createDiv({ cls: "vh-tt-nav" });
-		const up = nav.createDiv({ cls: "vh-tt-navbtn", attr: { "aria-label": "Back in time  ↑", role: "button" } });
-		setIcon(up, "chevron-up");
-		up.addEventListener("click", () => this.go(this.target - 1));
-		const down = nav.createDiv({ cls: "vh-tt-navbtn", attr: { "aria-label": "Forward in time  ↓", role: "button" } });
-		setIcon(down, "chevron-down");
-		down.addEventListener("click", () => this.go(this.target + 1));
+		const top = this.el.createDiv({ cls: "vh-tt-top" });
+		const back = top.createDiv({ cls: "vh-tt-back", attr: { role: "button", "aria-label": "Back to history  (Esc)" } });
+		setIcon(back.createSpan({ cls: "vh-tt-back-icon" }), "arrow-left");
+		back.createSpan({ text: "History" });
+		back.addEventListener("click", () => this.close());
+		top.createDiv({ cls: "vh-tt-name", text: host.noteName });
+		this.hint = top.createDiv({ cls: "vh-tt-hint", text: "Drag or scroll to move through time" });
 
-		this.rail = this.el.createDiv({ cls: "vh-tt-rail" });
-		this.railTicks = this.rail.createDiv({ cls: "vh-tt-ticks" });
-		this.railHover = this.rail.createDiv({ cls: "vh-tt-hover" });
-		this.rail.addEventListener("mousemove", (e) => this.magnify(e));
-		this.rail.addEventListener("mouseleave", () => this.magnify(null));
-		this.rail.addEventListener("click", (e) => {
-			const t = this.nearestTick(e);
-			if (t) this.go(t.index);
-		});
+		const stage = this.el.createDiv({ cls: "vh-tt-stage" });
+		this.world = stage.createDiv({ cls: "vh-tt-world" });
+		this.scene = this.world.createDiv({ cls: "vh-tt-scene" });
+		this.floor = this.scene.createDiv({ cls: "vh-tt-floor" });
+		this.svg = document.createElementNS(svgNS, "svg");
+		this.svg.classList.add("vh-tt-threads");
+		this.world.appendChild(this.svg);
 
-		const foot = this.el.createDiv({ cls: "vh-tt-foot" });
-		const label = foot.createDiv({ cls: "vh-tt-label" });
-		this.whenEl = label.createDiv({ cls: "vh-tt-when" });
-		this.metaEl = label.createDiv({ cls: "vh-tt-meta" });
-		const buttons = foot.createDiv({ cls: "vh-tt-buttons" });
-		buttons.createEl("button", { text: "Done" }).addEventListener("click", () => this.close());
-		this.restoreBtn = buttons.createEl("button", { cls: "mod-cta", text: "Restore" });
-		this.restoreBtn.addEventListener("click", () => {
+		this.reader = stage.createDiv({ cls: "vh-tt-reader" });
+		const head = this.reader.createDiv({ cls: "vh-tt-rhead" });
+		const titles = head.createDiv({ cls: "vh-tt-rtitles" });
+		const whenRow = titles.createDiv({ cls: "vh-tt-rwhenrow" });
+		this.rWhen = whenRow.createDiv({ cls: "vh-tt-rwhen" });
+		this.rTag = whenRow.createDiv({ cls: "vh-tt-rtag is-hidden", text: "Branch" });
+		this.rMeta = titles.createDiv({ cls: "vh-tt-rmeta" });
+		const ctl = head.createDiv({ cls: "vh-tt-rctl" });
+		this.rInfo = ctl.createDiv({ cls: "vh-tt-rinfo" });
+		this.rPlay = ctl.createDiv({ cls: "clickable-icon vh-tt-rplay is-hidden", attr: { role: "button", "aria-label": "Play / pause typing  (Space)" } });
+		this.rPlay.addEventListener("click", () => this.player?.toggle());
+		this.rRestore = ctl.createEl("button", { cls: "mod-cta", text: "Restore" });
+		this.rRestore.addEventListener("click", () => {
 			const c = this.cards[this.target];
 			if (c) this.host.onRestore(c);
 		});
+		this.rBody = this.reader.createDiv({ cls: "vh-tt-rbody" });
+		this.rFill = this.reader.createDiv({ cls: "vh-tt-rbar" }).createDiv({ cls: "vh-tt-rfill" });
 
-		this.el.addEventListener("wheel", (e) => this.onWheel(e), { passive: false });
-		this.el.addEventListener("keydown", (e) => this.onKey(e));
-		this.resize = new ResizeObserver(() => {
-			this.renderRail();
-			this.layout();
-		});
+		const side = this.el.createDiv({ cls: "vh-tt-side" });
+		side.createDiv({ cls: "vh-tt-side-title", text: "Timeline" });
+		this.graph = side.createDiv({ cls: "vh-tt-graph" });
+		this.graphSvg = document.createElementNS(svgNS, "svg");
+		this.graphSvg.classList.add("vh-tt-graph-lines");
+		this.graph.appendChild(this.graphSvg);
+		this.graphRows = this.graph.createDiv({ cls: "vh-tt-graph-rows" });
+
+		this.bindInput();
+		this.resize = new ResizeObserver(() => this.kick());
 		this.resize.observe(this.el);
 	}
 
@@ -114,13 +178,15 @@ export class TimeTravel {
 	open(cards: TravelCard[], index: number): void {
 		this.cards = cards;
 		this.target = clamp(index, 0, cards.length - 1);
-		// fly in from "now": the stack slides back to the chosen moment
-		this.pos = reduceMotion() ? this.target : Math.min(cards.length - 1 + 1.6, this.target + 2.2);
-		this.vel = 0;
+		this.pos.target = this.target;
+		this.lane.target = this.lane.value = cards[this.target]?.lane ?? 0;
+		// arrive from a little further along the line, so the field visibly glides into place
+		this.pos.value = reduceMotion() ? this.target : this.target + 1.4;
+		this.tiltX.value = reduceMotion() ? 0 : -6;
 		this.el.addClass("is-open");
 		this.el.focus({ preventScroll: true });
-		this.renderRail();
-		this.updateLabels();
+		this.renderGraph();
+		void this.loadAnchors();
 		this.kick();
 	}
 
@@ -130,20 +196,22 @@ export class TimeTravel {
 		this.cards = cards;
 		let idx = followLatest ? cards.length - 1 : cards.findIndex((c) => c.key === key);
 		if (idx < 0) idx = Math.min(this.target, cards.length - 1);
-		const moved = idx !== this.target;
 		this.target = idx;
-		if (moved) this.pos = idx;
-		// a session that grew shows new text
-		for (const [i, n] of this.nodes) {
-			const c = cards[i];
-			if (!c || n.dataset.key !== cardKey(c)) {
-				n.remove();
-				this.nodes.delete(i);
+		this.pos.target = idx;
+		for (const [i, p] of this.planes) {
+			if (!cards[i] || p.key !== cardKey(cards[i])) {
+				p.el.remove();
+				p.shadow.remove();
+				this.planes.delete(i);
 			}
 		}
-		if (this.playerIndex === this.target && this.player && !this.nodes.has(this.target)) this.stopReplay();
-		this.renderRail();
-		this.updateLabels();
+		if (this.shown >= 0 && (!cards[this.shown] || this.shownKey !== cardKey(cards[this.shown]))) {
+			this.stopReplay();
+			this.shown = -1;
+			this.settledAt = -1;
+		}
+		this.renderGraph();
+		void this.loadAnchors();
 		this.kick();
 	}
 
@@ -157,11 +225,13 @@ export class TimeTravel {
 		window.setTimeout(() => {
 			this.destroy();
 			this.host.onClose(card);
-		}, reduceMotion() ? 0 : 220);
+		}, reduceMotion() ? 0 : 240);
 	}
 
 	destroy(): void {
 		cancelAnimationFrame(this.raf);
+		this.raf = 0;
+		window.clearTimeout(this.wheelTimer);
 		this.stopReplay();
 		this.resize.disconnect();
 		this.el.remove();
@@ -169,130 +239,272 @@ export class TimeTravel {
 
 	go(index: number): void {
 		const i = clamp(index, 0, this.cards.length - 1);
-		if (i === this.target) return;
-		this.stopReplay();
+		this.noteInteraction();
+		if (i === this.target && this.pos.settled && this.pos.value === i) return;
 		this.target = i;
-		// a long jump flies through the last few windows only
-		if (Math.abs(this.target - this.pos) > 10) this.pos = this.target + Math.sign(this.pos - this.target) * 10;
-		if (reduceMotion()) this.pos = this.target;
-		this.updateLabels();
+		this.pos.target = i;
+		// long jumps only fly through the last few moments
+		if (Math.abs(this.pos.value - i) > 8) this.pos.value = i + Math.sign(this.pos.value - i) * 8;
+		this.lane.target = this.cards[i].lane;
+		if (reduceMotion()) {
+			this.pos.snap();
+			this.lane.snap();
+		}
+		this.markGraph();
 		this.kick();
 	}
 
-	// ─────────────────────────── animation ───────────────────────────
+	private noteInteraction(): void {
+		if (this.interacted) return;
+		this.interacted = true;
+		this.hint.addClass("is-gone");
+	}
+
+	// ─────────────────────────── input ───────────────────────────
+
+	private bindInput(): void {
+		const w = this.world;
+		w.addEventListener("pointerdown", (e) => {
+			if (e.button !== 0) return;
+			w.setPointerCapture(e.pointerId);
+			this.drag = { x: e.clientX, pos: this.pos.value, lastX: e.clientX, lastT: performance.now(), vel: 0, moved: false };
+		});
+		w.addEventListener("pointermove", (e) => {
+			const d = this.drag;
+			if (!d) return;
+			const dx = e.clientX - d.x;
+			if (!d.moved && Math.abs(dx) > 4) {
+				d.moved = true;
+				this.el.addClass("is-dragging");
+				this.stopReplay();
+				this.noteInteraction();
+			}
+			if (!d.moved) return;
+			const now = performance.now();
+			const raw = d.pos - dx / PX_PER_CARD;
+			const max = this.cards.length - 1;
+			// soft resistance past either end
+			const pos = raw < 0 ? raw * 0.3 : raw > max ? max + (raw - max) * 0.3 : raw;
+			const dt = Math.max(1, now - d.lastT);
+			d.vel = 0.7 * d.vel + 0.3 * ((-(e.clientX - d.lastX) / PX_PER_CARD / dt) * 1000);
+			d.lastX = e.clientX;
+			d.lastT = now;
+			this.pos.value = pos;
+			this.pos.target = pos;
+			this.pos.vel = 0;
+			this.follow(pos);
+			this.kick();
+		});
+		const end = (e: PointerEvent) => {
+			const d = this.drag;
+			if (!d) return;
+			this.drag = null;
+			this.el.removeClass("is-dragging");
+			if (!d.moved) {
+				const plane = (e.target as HTMLElement).closest<HTMLElement>(".vh-tt-plane");
+				const idx = plane ? Number(plane.dataset.index) : NaN;
+				if (!isNaN(idx)) this.go(idx);
+				return;
+			}
+			// carry the flick, then settle on the nearest moment
+			const v = clamp(d.vel, -14, 14);
+			const throwTo = clamp(Math.round(this.pos.value + v * 0.16), 0, this.cards.length - 1);
+			this.pos.vel = v;
+			this.go(throwTo);
+		};
+		w.addEventListener("pointerup", end);
+		w.addEventListener("pointercancel", end);
+
+		this.el.addEventListener("pointermove", (e) => this.parallax(e));
+		this.el.addEventListener("pointerleave", () => {
+			this.tiltX.target = 0;
+			this.tiltY.target = 0;
+			this.kick();
+		});
+
+		this.el.addEventListener(
+			"wheel",
+			(e) => {
+				const t = e.target as HTMLElement;
+				if (t.closest(".vh-tt-rbody") || t.closest(".vh-tt-graph")) return; // let text and the list scroll
+				e.preventDefault();
+				this.noteInteraction();
+				const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+				const max = this.cards.length - 1;
+				const v = clamp(this.pos.value + delta / (PX_PER_CARD * 1.2), -0.3, max + 0.3);
+				this.pos.value = v;
+				this.pos.target = v;
+				this.pos.vel = 0;
+				this.follow(v);
+				this.stopReplay();
+				window.clearTimeout(this.wheelTimer);
+				this.wheelTimer = window.setTimeout(() => this.go(clamp(Math.round(this.pos.value), 0, max)), 120);
+				this.kick();
+			},
+			{ passive: false }
+		);
+
+		this.el.addEventListener("keydown", (e) => {
+			if (e.key === "Escape") this.close();
+			else if (e.key === "ArrowLeft" || e.key === "ArrowUp") this.go(this.target - 1);
+			else if (e.key === "ArrowRight" || e.key === "ArrowDown") this.go(this.target + 1);
+			else if (e.key === "Home") this.go(0);
+			else if (e.key === "End") this.go(this.cards.length - 1);
+			else if (e.key === " ") this.player?.toggle();
+			else return;
+			e.preventDefault();
+		});
+
+		// the side timeline: click or drag along it to scrub
+		let scrubbing = false;
+		const scrub = (e: PointerEvent) => {
+			const r = this.graph.getBoundingClientRect();
+			const y = e.clientY - r.top + this.graph.scrollTop;
+			let best = -1;
+			let bd = Infinity;
+			this.rowY.forEach((ry, k) => {
+				const d = Math.abs(ry - y);
+				if (d < bd) {
+					bd = d;
+					best = k;
+				}
+			});
+			if (best >= 0) this.go(best);
+		};
+		this.graph.addEventListener("pointerdown", (e) => {
+			scrubbing = true;
+			this.graph.setPointerCapture(e.pointerId);
+			scrub(e);
+		});
+		this.graph.addEventListener("pointermove", (e) => {
+			if (scrubbing) scrub(e);
+		});
+		this.graph.addEventListener("pointerup", () => (scrubbing = false));
+	}
+
+	/** While dragging or scrolling, the nearest moment becomes the target as you pass it. */
+	private follow(pos: number): void {
+		const near = clamp(Math.round(pos), 0, this.cards.length - 1);
+		if (near !== this.target) {
+			this.target = near;
+			this.lane.target = this.cards[near].lane;
+			this.markGraph();
+		}
+	}
+
+	/** The field leans a touch toward the pointer, so it feels like it's following you. */
+	private parallax(e: PointerEvent): void {
+		if (reduceMotion()) return;
+		const r = this.el.getBoundingClientRect();
+		const mx = (e.clientX - r.left) / r.width - 0.5;
+		const my = (e.clientY - r.top) / r.height - 0.5;
+		this.tiltY.target = clamp(mx, -0.6, 0.6) * 6;
+		this.tiltX.target = clamp(my, -0.6, 0.6) * -3.5;
+		this.kick();
+	}
+
+	// ─────────────────────────── frame loop ───────────────────────────
 
 	private kick(): void {
-		this.settledAt = -1;
-		if (!this.raf) {
-			this.lastFrame = performance.now();
-			this.raf = requestAnimationFrame((t) => this.frame(t));
-		}
+		if (this.raf) return;
+		this.lastFrame = performance.now();
+		this.raf = requestAnimationFrame((t) => this.frame(t));
 	}
 
 	private frame(now: number): void {
 		this.raf = 0;
-		let dt = Math.min(0.05, (now - this.lastFrame) / 1000);
+		const dt = Math.min(0.05, (now - this.lastFrame) / 1000);
 		this.lastFrame = now;
-		// critically damped spring, integrated in small steps for stability
-		const k = 150;
-		const c = 2 * Math.sqrt(k);
-		while (dt > 0) {
-			const h = Math.min(dt, 1 / 240);
-			const a = k * (this.target - this.pos) - c * this.vel;
-			this.vel += a * h;
-			this.pos += this.vel * h;
-			dt -= h;
-		}
-		const settled = Math.abs(this.target - this.pos) < 0.0015 && Math.abs(this.vel) < 0.002;
-		if (settled) {
-			this.pos = this.target;
-			this.vel = 0;
-		}
+		if (!this.drag) this.pos.step(dt);
+		this.lane.step(dt);
+		this.tiltX.step(dt);
+		this.tiltY.step(dt);
+		if (!this.drag && this.pos.settled) this.pos.snap();
+		if (this.lane.settled) this.lane.snap();
+		const moving = !!this.drag || !this.pos.settled || !this.lane.settled;
 		this.layout();
-		if (settled) {
-			this.onSettled();
-			return;
-		}
-		this.raf = requestAnimationFrame((t) => this.frame(t));
+		this.showReader(clamp(Math.round(this.pos.value), 0, this.cards.length - 1), moving);
+		const resting = !moving && Math.round(this.pos.value) === this.target;
+		if (resting && this.settledAt !== this.target) this.onSettled();
+		const tiltDone = this.tiltX.settled && this.tiltY.settled;
+		if (!resting || !tiltDone) this.raf = requestAnimationFrame((t) => this.frame(t));
 	}
 
 	private layout(): void {
-		const W = this.stage.clientWidth;
-		const H = this.stage.clientHeight;
+		const W = this.world.clientWidth;
+		const H = this.world.clientHeight;
 		if (!W || !H) return;
-		const cardW = Math.min(760, Math.max(300, W * 0.58));
-		const cardH = Math.max(220, Math.min(H * 0.56, cardW * 0.9, H - 210));
-		this.stage.style.setProperty("--card-w", `${cardW}px`);
-		this.stage.style.setProperty("--card-h", `${cardH}px`);
-		const lo = Math.max(0, Math.floor(this.pos - DEPTH));
-		const hi = Math.min(this.cards.length - 1, Math.ceil(this.pos + 1));
-		for (const [i, n] of this.nodes) {
+		const p = this.pos.value;
+		const ln = this.lane.value;
+		// looking slightly down onto the field, which runs off to the left into the past
+		this.scene.style.transform =
+			`translate3d(${(W * 0.6).toFixed(1)}px, ${(H * 0.82).toFixed(1)}px, 0) ` +
+			`rotateX(${(-16 + this.tiltX.value).toFixed(3)}deg) rotateY(${(VIEW_YAW + this.tiltY.value).toFixed(3)}deg) ` +
+			`translate3d(0, ${(ln * LANE_RISE).toFixed(1)}px, ${(ln * LANE_BACK).toFixed(1)}px)`;
+		this.floor.style.backgroundPosition = `${(-p * SPACING).toFixed(1)}px 0`;
+
+		const lo = Math.max(0, Math.floor(p) - 9);
+		const hi = Math.min(this.cards.length - 1, Math.ceil(p) + 3);
+		for (const [i, pl] of this.planes) {
 			if (i < lo || i > hi) {
-				if (i === this.playerIndex) this.stopReplay();
-				n.remove();
-				this.nodes.delete(i);
+				pl.el.remove();
+				pl.shadow.remove();
+				this.planes.delete(i);
 			}
 		}
-		for (let i = lo; i <= hi; i++) {
-			const d = this.pos - i; // 0 = front, >0 = further back (older), <0 = flying past (newer)
-			if (d > DEPTH || d < -1) continue;
-			const n = this.nodes.get(i) ?? this.makeCard(i);
-			let ty: number, tz: number, op: number, fog: number, rx: number;
-			if (d >= 0) {
-				ty = -d * 22;
-				tz = -d * 120;
-				// windows further back lean away; the front one stands upright and crisp
-				rx = Math.min(d, 1.2) * 6;
-				op = d < DEPTH - 1 ? 1 : Math.max(0, DEPTH - d);
-				fog = Math.min(0.7, d * 0.11);
-			} else {
-				const k = -d;
-				ty = k * 60;
-				tz = k * 200;
-				rx = -k * 3;
-				op = Math.max(0, 1 - k * 2.4);
-				fog = 0;
-			}
-			n.style.transform =
-				Math.abs(d) < 0.001
-					? "translateX(-50%)"
-					: `translate3d(-50%, ${ty.toFixed(2)}px, ${tz.toFixed(1)}px) rotateX(${rx.toFixed(2)}deg)`;
-			n.style.opacity = op.toFixed(3);
-			n.style.setProperty("--fog", fog.toFixed(3));
-			n.style.zIndex = String(1000 - Math.round(d * 20));
-			n.toggleClass("is-front", Math.abs(d) < 0.02);
-			n.toggleClass("is-past", d < -0.02);
+		const focusLane = this.cards[this.target]?.lane ?? 0;
+		for (let k = lo; k <= hi; k++) {
+			const card = this.cards[k];
+			const pl = this.planes.get(k) ?? this.makePlane(k);
+			const dk = k - p;
+			const L = card.lane;
+			const near = L === focusLane ? Math.max(0, 1 - Math.abs(dk) * 1.5) : 0;
+			// the past runs back to the left; the future folds back to the right,
+			// so the moment you're on is always the one nearest to you
+			const fut = Math.max(0, dk);
+			const x = dk * SPACING - fut * SPACING * 0.35;
+			const y = -L * LANE_RISE - near * 26;
+			const z = -L * LANE_BACK + near * 40 - fut * SPACING * 1.05;
+			const laneDist = Math.min(1, Math.abs(L - ln));
+			// distance reads as haze (panels stay solid, so overlaps stay clean)…
+			const fog = clamp(Math.abs(dk) * 0.11 + laneDist * 0.25 + fut * 0.12, 0, 0.82);
+			// …and only the far ends actually fade away
+			const op = clamp(dk < 0 ? 9.5 + dk : 2.6 - dk, 0, 1);
+			pl.el.style.transform = `translate3d(${(x - PW / 2).toFixed(1)}px, ${(y - PH).toFixed(1)}px, ${z.toFixed(1)}px) rotateY(${YAW}deg)`;
+			pl.el.style.opacity = op.toFixed(3);
+			pl.el.style.setProperty("--fog", fog.toFixed(3));
+			pl.el.toggleClass("is-focus", near > 0.66);
+			pl.el.toggleClass("is-fork", card.isFork);
+			// a soft contact shadow on the floor under each panel
+			pl.shadow.style.transform = `translate3d(${(x - PW / 2).toFixed(1)}px, -30px, ${(z - 10).toFixed(1)}px) rotateY(${YAW}deg) rotateX(90deg)`;
+			pl.shadow.style.opacity = (op * (1 - fog) * (0.45 + near * 0.55)).toFixed(3);
 		}
-		this.markRail();
+		this.drawThreads();
 	}
 
-	private makeCard(i: number): HTMLElement {
-		const card = this.cards[i];
-		const n = this.space.createDiv({ cls: "vh-tt-card" });
-		n.dataset.key = cardKey(card);
-		const bar = n.createDiv({ cls: "vh-tt-bar" });
-		bar.createDiv({ cls: "vh-tt-dots" });
-		bar.createDiv({ cls: "vh-tt-bar-title", text: card.title });
-		bar.createDiv({ cls: "vh-tt-replay" });
-		const body = n.createDiv({ cls: "vh-tt-body" });
-		n.createDiv({ cls: "vh-tt-progress" }).createDiv({ cls: "vh-tt-progress-fill" });
-		n.addEventListener("click", () => {
-			if (i !== this.target) this.go(i);
-		});
-		this.nodes.set(i, n);
-		this.fill(i, body);
-		return n;
+	private makePlane(k: number): Plane {
+		const card = this.cards[k];
+		const shadow = this.scene.createDiv({ cls: "vh-tt-pshadow" });
+		const el = this.scene.createDiv({ cls: "vh-tt-plane", attr: { "data-index": String(k) } });
+		const face = el.createDiv({ cls: "vh-tt-face" });
+		face.createDiv({ cls: "vh-tt-plabel", text: card.isLatest ? "Now" : card.short });
+		const text = face.createDiv({ cls: "vh-tt-ptext" });
+		const pl: Plane = { el, face, text, shadow, key: cardKey(card) };
+		this.planes.set(k, pl);
+		this.fillPlane(k, pl);
+		return pl;
 	}
 
-	private fill(i: number, body: HTMLElement): void {
-		const card = this.cards[i];
+	private versionText(card: TravelCard): string | undefined {
+		return this.content.get(card.versions[card.versions.length - 1].id);
+	}
+
+	private ensureContent(card: TravelCard, then?: () => void): void {
 		const v = card.versions[card.versions.length - 1];
-		const text = this.content.get(v.id);
-		if (text !== undefined) {
-			body.setText(i === this.target ? text : text.slice(0, 5000));
+		if (this.content.has(v.id)) {
+			then?.();
 			return;
 		}
-		body.addClass("is-loading");
 		if (this.loading.has(v.id)) return;
 		this.loading.add(v.id);
 		this.host
@@ -301,84 +513,217 @@ export class TimeTravel {
 			.catch(() => this.content.set(v.id, "This version is damaged and can't be shown."))
 			.finally(() => {
 				this.loading.delete(v.id);
-				const n = this.nodes.get(i);
-				const b = n?.querySelector<HTMLElement>(".vh-tt-body");
-				if (b && n?.dataset.key === cardKey(card)) {
-					b.removeClass("is-loading");
-					this.fill(i, b);
+				then?.();
+				this.kick();
+			});
+	}
+
+	private fillPlane(k: number, pl: Plane): void {
+		const card = this.cards[k];
+		const text = this.versionText(card);
+		if (text === undefined) {
+			pl.text.addClass("is-loading");
+			this.ensureContent(card, () => {
+				const cur = this.planes.get(k);
+				if (cur && cur.key === pl.key) this.fillPlane(k, cur);
+			});
+			return;
+		}
+		pl.text.removeClass("is-loading");
+		pl.text.empty();
+		const clip = text.slice(0, 1600);
+		// invisible markers where each thread passes through this panel
+		const marks: { at: number; a: number }[] = [];
+		this.anchors.forEach((a, i) => {
+			const at = text.indexOf(a);
+			if (at >= 0) marks.push({ at: Math.min(at, clip.length), a: i });
+		});
+		marks.sort((x, y) => x.at - y.at);
+		let from = 0;
+		for (const m of marks) {
+			pl.text.appendText(clip.slice(from, m.at));
+			pl.text.createSpan({ cls: "vh-tt-mark", attr: { "data-a": String(m.a) } });
+			from = m.at;
+		}
+		pl.text.appendText(clip.slice(from));
+	}
+
+	// ─────────────────────────── threads ───────────────────────────
+
+	/** A few paragraphs of the note as it is now; threads follow them back through time. */
+	private async loadAnchors(): Promise<void> {
+		const last = this.cards[this.cards.length - 1];
+		if (!last) return;
+		const v = last.versions[last.versions.length - 1];
+		let text: string;
+		try {
+			text = this.content.get(v.id) ?? (await this.host.getContent(v));
+			this.content.set(v.id, text);
+		} catch {
+			return;
+		}
+		const paras = text
+			.split("\n")
+			.map((s) => s.trim())
+			.filter((s) => s.length >= 24 && !/^[#>\-*|`]/.test(s));
+		const want = Math.min(4, paras.length);
+		const picked: string[] = [];
+		for (let i = 0; i < want; i++) picked.push(paras[Math.floor(((i + 0.5) * paras.length) / want)].slice(0, 22));
+		this.anchors = picked;
+		for (const [k, pl] of this.planes) this.fillPlane(k, pl);
+		this.kick();
+	}
+
+	private drawThreads(): void {
+		const svg = this.svg;
+		while (svg.firstChild) svg.removeChild(svg.firstChild);
+		if (!this.anchors.length) return;
+		const wr = this.world.getBoundingClientRect();
+		const pts = new Map<number, Map<number, { x: number; y: number; op: number }>>();
+		for (const [k, pl] of this.planes) {
+			const op = Number(pl.el.style.opacity || 1) * (1 - Number(pl.el.style.getPropertyValue("--fog") || 0) * 0.8);
+			if (op < 0.06) continue;
+			const pr = pl.face.getBoundingClientRect();
+			pl.text.querySelectorAll<HTMLElement>(".vh-tt-mark").forEach((m) => {
+				const r = m.getBoundingClientRect();
+				const a = Number(m.dataset.a);
+				const y = clamp(r.top + r.height / 2, pr.top + 24, pr.bottom - 10);
+				if (!pts.has(a)) pts.set(a, new Map());
+				pts.get(a)!.set(k, { x: pr.left - wr.left + 12, y: y - wr.top, op });
+			});
+		}
+		const ns = "http://www.w3.org/2000/svg";
+		for (const [, byCard] of pts) {
+			// connect each moment to the one it grew from, so threads branch with the timeline
+			for (const [k, p] of byCard) {
+				const parent = this.cards[k].parentCard;
+				const q = parent >= 0 ? byCard.get(parent) : undefined;
+				if (!q) continue;
+				const mx = (p.x + q.x) / 2;
+				const d = `M${q.x.toFixed(1)},${q.y.toFixed(1)} C${mx.toFixed(1)},${q.y.toFixed(1)} ${mx.toFixed(1)},${p.y.toFixed(1)} ${p.x.toFixed(1)},${p.y.toFixed(1)}`;
+				const op = Math.min(p.op, q.op).toFixed(2);
+				for (const cls of ["vh-thread", "vh-thread-flow"]) {
+					const path = document.createElementNS(ns, "path");
+					path.setAttribute("d", d);
+					path.setAttribute("class", this.cards[k].isFork ? `${cls} is-fork` : cls);
+					path.style.opacity = op;
+					svg.appendChild(path);
+				}
+			}
+			for (const [k, p] of byCard) {
+				const dot = document.createElementNS(ns, "circle");
+				dot.setAttribute("cx", p.x.toFixed(1));
+				dot.setAttribute("cy", p.y.toFixed(1));
+				dot.setAttribute("r", k === this.target ? "3.2" : "2.2");
+				dot.setAttribute("class", k === this.target ? "vh-knot is-focus" : this.cards[k].isFork ? "vh-knot is-fork" : "vh-knot");
+				dot.style.opacity = p.op.toFixed(2);
+				svg.appendChild(dot);
+			}
+		}
+	}
+
+	// ─────────────────────────── the reader ───────────────────────────
+
+	private showReader(k: number, moving: boolean): void {
+		const card = this.cards[k];
+		if (!card) return;
+		this.reader.toggleClass("is-moving", moving);
+		if (this.shown === k && this.shownKey === cardKey(card)) return;
+		this.stopReplay();
+		this.shown = k;
+		this.shownKey = cardKey(card);
+		this.rWhen.setText(card.isLatest ? "Now" : card.title);
+		this.rMeta.setText(card.meta);
+		this.rTag.toggleClass("is-hidden", !card.isFork);
+		this.rRestore.toggleClass("is-hidden", !this.host.canRestore(card));
+		this.rPlay.addClass("is-hidden");
+		this.rInfo.setText("");
+		this.rFill.style.width = "0";
+		const text = this.versionText(card);
+		this.rBody.empty();
+		if (text === undefined) {
+			this.rBody.addClass("is-loading");
+			this.ensureContent(card, () => {
+				if (this.shown === k) {
+					this.shown = -1;
+					this.kick();
 				}
 			});
+		} else {
+			this.rBody.removeClass("is-loading");
+			this.rBody.setText(text);
+		}
 	}
 
 	private onSettled(): void {
 		this.settledAt = this.target;
-		const n = this.nodes.get(this.target);
-		const body = n?.querySelector<HTMLElement>(".vh-tt-body");
-		if (body && !body.hasClass("is-replaying")) this.fill(this.target, body);
-		// prefetch neighbours so the next move is instant
-		for (let i = this.target - 3; i <= this.target + 1; i++) {
-			const c = this.cards[i];
-			if (c) {
-				const v = c.versions[c.versions.length - 1];
-				if (!this.content.has(v.id) && !this.loading.has(v.id)) {
-					this.loading.add(v.id);
-					this.host.getContent(v).then((t) => this.content.set(v.id, t)).catch(() => undefined).finally(() => this.loading.delete(v.id));
-				}
-			}
-		}
-		void this.startReplay(this.target);
+		const k = this.target;
+		this.shown = -1;
+		this.showReader(k, false);
+		this.lift(k);
+		for (let i = k - 2; i <= k + 1; i++) if (this.cards[i]) this.ensureContent(this.cards[i]);
+		window.setTimeout(() => {
+			if (this.settledAt === k && !this.drag) void this.startReplay(k);
+		}, reduceMotion() ? 0 : 440);
 	}
 
-	// ─────────────────────────── replay ───────────────────────────
+	/** The chosen panel drops down and opens up into the reader. */
+	private lift(k: number): void {
+		if (reduceMotion()) return;
+		const pl = this.planes.get(k);
+		if (!pl) return;
+		const base = this.el.getBoundingClientRect();
+		const from = pl.face.getBoundingClientRect();
+		const to = this.reader.getBoundingClientRect();
+		if (!to.width || !from.width) return;
+		const ghost = this.el.createDiv({ cls: "vh-tt-ghost" });
+		ghost.style.left = `${to.left - base.left}px`;
+		ghost.style.top = `${to.top - base.top}px`;
+		ghost.style.width = `${to.width}px`;
+		ghost.style.height = `${to.height}px`;
+		ghost.style.transform = `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`;
+		this.reader.addClass("is-arriving");
+		void ghost.offsetWidth;
+		ghost.addClass("is-flying");
+		ghost.style.transform = "translate(0, 0) scale(1, 1)";
+		window.setTimeout(() => {
+			ghost.remove();
+			this.reader.removeClass("is-arriving");
+		}, 560);
+	}
 
-	private async startReplay(index: number): Promise<void> {
-		const mode = this.host.replayMode();
-		const card = this.cards[index];
-		if (!card || this.playerIndex === index) return;
+	private async startReplay(k: number): Promise<void> {
+		const card = this.cards[k];
+		if (!card || this.playerIndex === k || !card.versions.some((v) => v.typing)) return;
 		const token = ++this.replayToken;
-		const typed = card.versions.some((v) => v.typing);
-		const n = this.nodes.get(index);
-		const ctl = n?.querySelector<HTMLElement>(".vh-tt-replay");
-		if (!typed || !n || !ctl) return;
 		try {
 			const start = card.before ? await this.host.getContent(card.before) : "";
 			const parts: ReplayPart[] = [];
-			for (const v of card.versions) {
-				parts.push({ rec: v.typing ? await this.host.getTyping(v) : null, text: await this.host.getContent(v) });
-			}
-			if (token !== this.replayToken || this.target !== index || this.settledAt !== index) return;
+			for (const v of card.versions) parts.push({ rec: v.typing ? await this.host.getTyping(v) : null, text: await this.host.getContent(v) });
+			if (token !== this.replayToken || this.settledAt !== k || this.shown !== k) return;
 			const plan = buildReplay(start, parts);
 			if (!plan.typedKeys) return;
-			const body = n.querySelector<HTMLElement>(".vh-tt-body");
-			if (!body) return;
-			const fill = n.querySelector<HTMLElement>(".vh-tt-progress-fill");
-			ctl.empty();
-			ctl.addClass("is-visible");
-			const btn = ctl.createDiv({ cls: "vh-tt-replay-btn", attr: { role: "button", "aria-label": "Play / pause  (Space)" } });
-			const info = ctl.createDiv({ cls: "vh-tt-replay-info" });
-			btn.addEventListener("click", (e) => {
-				e.stopPropagation();
-				this.player?.toggle();
-			});
+			const mode = this.host.replayMode();
+			this.rPlay.removeClass("is-hidden");
 			let lastIcon = "";
-			this.player = new ReplayPlayer(body, plan, {
+			this.player = new ReplayPlayer(this.rBody, plan, {
 				loop: mode === "loop",
 				onUpdate: (s) => {
 					const ic = s.playing ? "pause" : s.done ? "rotate-ccw" : "play";
 					if (ic !== lastIcon) {
 						lastIcon = ic;
-						setIcon(btn, ic);
+						setIcon(this.rPlay, ic);
 					}
 					const bits: string[] = [];
 					if (s.wpm !== null) bits.push(`${s.wpm} wpm`);
 					if (s.speed > 1.05) bits.push(`${s.speed < 10 ? s.speed.toFixed(1) : Math.round(s.speed)}×`);
-					info.setText(bits.join(" · "));
-					if (fill) fill.style.width = `${(s.progress * 100).toFixed(2)}%`;
-					n.toggleClass("is-playing", s.playing);
+					this.rInfo.setText(bits.join("  ·  "));
+					this.rFill.style.width = `${(s.progress * 100).toFixed(2)}%`;
+					this.reader.toggleClass("is-playing", s.playing);
 				},
 			});
-			this.playerIndex = index;
-			if (mode !== "off") window.setTimeout(() => this.playerIndex === index && this.player?.play(), 380);
+			this.playerIndex = k;
+			if (mode !== "off") this.player.play();
 		} catch {
 			/* replay is a nicety; the text is already shown */
 		}
@@ -387,144 +732,90 @@ export class TimeTravel {
 	private stopReplay(): void {
 		this.replayToken++;
 		if (!this.player) return;
-		const n = this.nodes.get(this.playerIndex);
 		const card = this.cards[this.playerIndex];
-		const v = card?.versions[card.versions.length - 1];
-		this.player.destroy(v ? this.content.get(v.id) : undefined);
+		this.player.destroy(card ? this.versionText(card) : undefined);
 		this.player = null;
-		if (n) {
-			n.removeClass("is-playing");
-			const ctl = n.querySelector<HTMLElement>(".vh-tt-replay");
-			ctl?.empty();
-			ctl?.removeClass("is-visible");
-			const fill = n.querySelector<HTMLElement>(".vh-tt-progress-fill");
-			if (fill) fill.style.width = "0";
-		}
 		this.playerIndex = -1;
+		this.reader.removeClass("is-playing");
+		this.rPlay.addClass("is-hidden");
+		this.rInfo.setText("");
+		this.rFill.style.width = "0";
 	}
 
-	// ─────────────────────────── timeline rail ───────────────────────────
+	// ─────────────────────────── side timeline ───────────────────────────
 
-	private renderRail(): void {
-		this.railTicks.empty();
-		this.ticks = [];
-		const H = this.rail.clientHeight;
+	private renderGraph(): void {
+		const rows = this.graphRows;
+		rows.empty();
+		this.rowY = [];
+		const ROW = 36;
+		const DAY = 30;
+		let y = 4;
+		let day = "";
 		const n = this.cards.length;
-		if (!H || !n) return;
-		const pad = 28;
-		const usable = Math.max(1, H - pad * 2);
-		// one tick per window if they fit, otherwise one per day
-		let entries: { index: number; label: string | null }[] = [];
-		if (n * 5 <= usable) {
-			entries = this.cards.map((c, i) => ({ index: i, label: i === 0 || this.cards[i - 1].dayLabel !== c.dayLabel ? c.dayLabel : null }));
-		} else {
-			this.cards.forEach((c, i) => {
-				if (i === n - 1 || this.cards[i + 1].dayLabel !== c.dayLabel) entries.push({ index: i, label: c.dayLabel });
-			});
+		const maxLane = this.cards.reduce((m, c) => Math.max(m, c.lane), 0);
+		const laneX = (l: number) => 14 + l * 14;
+		const textX = laneX(maxLane) + 16;
+		for (let k = n - 1; k >= 0; k--) {
+			const c = this.cards[k];
+			if (c.dayLabel !== day) {
+				day = c.dayLabel;
+				const d = rows.createDiv({ cls: "vh-tt-gday", text: day });
+				d.style.top = `${y}px`;
+				d.style.paddingLeft = `${textX}px`;
+				y += DAY;
+			}
+			const r = rows.createDiv({ cls: "vh-tt-grow", attr: { "data-index": String(k) } });
+			r.style.top = `${y}px`;
+			r.style.paddingLeft = `${textX}px`;
+			r.createDiv({ cls: "vh-tt-gtime", text: c.isLatest ? "Now" : c.short });
+			r.createDiv({ cls: "vh-tt-gmeta", text: c.meta.split("  ·  ")[0] });
+			this.rowY[k] = y + ROW / 2;
+			y += ROW;
 		}
-		const m = entries.length;
-		// stacked up from "now" at the bottom, never spread thinner than ~40px apart
-		const gap = m > 1 ? Math.min(40, usable / (m - 1)) : 0;
-		entries.forEach((e, j) => {
-			const y = H - pad - (m - 1 - j) * gap;
-			const t = this.railTicks.createDiv({ cls: "vh-tt-tick" });
-			t.style.top = `${y}px`;
-			if (e.label) t.createDiv({ cls: "vh-tt-tick-label", text: e.label });
-			this.ticks.push({ el: t, y, index: e.index });
-		});
-		this.markRail();
+		rows.style.height = `${y + 12}px`;
+
+		const ns = "http://www.w3.org/2000/svg";
+		const svg = this.graphSvg;
+		while (svg.firstChild) svg.removeChild(svg.firstChild);
+		svg.setAttribute("width", String(textX));
+		svg.setAttribute("height", String(y + 12));
+		for (let k = 0; k < n; k++) {
+			const c = this.cards[k];
+			const p = c.parentCard;
+			if (p < 0) continue;
+			const x1 = laneX(this.cards[p].lane);
+			const y1 = this.rowY[p];
+			const x2 = laneX(c.lane);
+			const y2 = this.rowY[k];
+			const path = document.createElementNS(ns, "path");
+			path.setAttribute("d", x1 === x2 ? `M${x1},${y1} L${x2},${y2}` : `M${x1},${y1} C${x1},${y1 - 18} ${x2},${y2 + 22} ${x2},${y2}`);
+			path.setAttribute("class", c.isFork ? "vh-gline is-fork" : "vh-gline");
+			svg.appendChild(path);
+		}
+		for (let k = 0; k < n; k++) {
+			const c = this.cards[k];
+			const dot = document.createElementNS(ns, "circle");
+			dot.setAttribute("cx", String(laneX(c.lane)));
+			dot.setAttribute("cy", String(this.rowY[k]));
+			dot.setAttribute("r", "3.5");
+			dot.setAttribute("data-index", String(k));
+			dot.setAttribute("class", c.isFork ? "vh-gdot is-fork" : "vh-gdot");
+			svg.appendChild(dot);
+		}
+		this.markGraph();
 	}
 
-	private markRail(): void {
-		let best: { el: HTMLElement; y: number; index: number } | null = null;
-		for (const t of this.ticks) {
-			if (t.index <= this.target && (!best || t.index > best.index)) best = t;
-		}
-		for (const t of this.ticks) t.el.toggleClass("is-active", t === best);
-	}
-
-	private nearestTick(e: MouseEvent) {
-		const r = this.rail.getBoundingClientRect();
-		const y = e.clientY - r.top;
-		let best: (typeof this.ticks)[number] | null = null;
-		for (const t of this.ticks) if (!best || Math.abs(t.y - y) < Math.abs(best.y - y)) best = t;
-		return best && Math.abs(best.y - y) < 40 ? best : null;
-	}
-
-	/** Dock-style magnification around the pointer. */
-	private magnify(e: MouseEvent | null): void {
-		if (!e) {
-			for (const t of this.ticks) t.el.style.removeProperty("--mag");
-			this.railHover.removeClass("is-visible");
-			this.rail.removeClass("is-hovering");
-			return;
-		}
-		this.rail.addClass("is-hovering");
-		const r = this.rail.getBoundingClientRect();
-		const y = e.clientY - r.top;
-		for (const t of this.ticks) {
-			const dy = (t.y - y) / 42;
-			t.el.style.setProperty("--mag", (1 + 1.6 * Math.exp(-dy * dy)).toFixed(3));
-		}
-		const near = this.nearestTick(e);
-		if (near) {
-			const c = this.cards[near.index];
-			this.railHover.setText(c.isLatest ? "Now" : c.tick);
-			this.railHover.style.top = `${near.y}px`;
-			this.railHover.addClass("is-visible");
-		} else {
-			this.railHover.removeClass("is-visible");
-		}
-	}
-
-	// ─────────────────────────── labels & input ───────────────────────────
-
-	private updateLabels(): void {
-		const c = this.cards[this.target];
-		if (!c) return;
-		this.whenEl.setText(c.isLatest ? "Now" : c.title);
-		this.metaEl.setText(c.meta);
-		this.restoreBtn.toggleClass("is-hidden", !this.host.canRestore(c));
-	}
-
-	private onWheel(e: WheelEvent): void {
-		if ((e.target as HTMLElement).closest(".vh-tt-card.is-front .vh-tt-body")) {
-			const b = (e.target as HTMLElement).closest(".vh-tt-body") as HTMLElement;
-			if (b.scrollHeight > b.clientHeight + 4) return; // let the front window scroll its text
-		}
-		e.preventDefault();
-		const now = performance.now();
-		if (now - this.wheelLast > 250) this.wheelAcc = 0;
-		this.wheelLast = now;
-		this.wheelAcc += e.deltaY;
-		const stepSize = 60;
-		while (Math.abs(this.wheelAcc) >= stepSize) {
-			const dir = Math.sign(this.wheelAcc);
-			this.wheelAcc -= dir * stepSize;
-			// scrolling up travels back in time, like Time Machine
-			this.go(this.target + dir);
-		}
-	}
-
-	private onKey(e: KeyboardEvent): void {
-		if (e.key === "Escape") {
-			e.preventDefault();
-			this.close();
-		} else if (e.key === "ArrowUp" || e.key === "ArrowLeft" || e.key === "PageUp") {
-			e.preventDefault();
-			this.go(this.target - 1);
-		} else if (e.key === "ArrowDown" || e.key === "ArrowRight" || e.key === "PageDown") {
-			e.preventDefault();
-			this.go(this.target + 1);
-		} else if (e.key === "Home") {
-			e.preventDefault();
-			this.go(0);
-		} else if (e.key === "End") {
-			e.preventDefault();
-			this.go(this.cards.length - 1);
-		} else if (e.key === " ") {
-			e.preventDefault();
-			this.player?.toggle();
+	private markGraph(): void {
+		this.graphRows.querySelectorAll(".vh-tt-grow.is-active").forEach((r) => r.removeClass("is-active"));
+		this.graphSvg.querySelectorAll(".vh-gdot.is-active").forEach((d) => d.classList.remove("is-active"));
+		const row = this.graphRows.querySelector<HTMLElement>(`.vh-tt-grow[data-index="${this.target}"]`);
+		row?.addClass("is-active");
+		this.graphSvg.querySelector(`.vh-gdot[data-index="${this.target}"]`)?.classList.add("is-active");
+		if (row) {
+			const g = this.graph;
+			const top = row.offsetTop;
+			if (top < g.scrollTop + 24 || top > g.scrollTop + g.clientHeight - 56) g.scrollTo({ top: top - g.clientHeight / 2 });
 		}
 	}
 }

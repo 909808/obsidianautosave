@@ -45,6 +45,8 @@ export interface VersionMeta {
 	damaged?: boolean;
 	/** a key-by-key typing record is stored with this version */
 	typing?: boolean;
+	/** restored from this earlier version (a fork point) */
+	forkOf?: { time: number; hash: string };
 }
 
 export interface NoteHistory {
@@ -187,7 +189,14 @@ export class HistoryStore {
 	appendVersion(
 		notePath: string,
 		content: string,
-		meta: { source: VersionSource; name?: string; message?: string; time?: number; typing?: TypingRecording | null }
+		meta: {
+			source: VersionSource;
+			name?: string;
+			message?: string;
+			time?: number;
+			typing?: TypingRecording | null;
+			forkOf?: { time: number; hash: string } | null;
+		}
 	): Promise<VersionMeta> {
 		return this.serial(() => this.appendVersionNow(notePath, content, meta));
 	}
@@ -195,13 +204,21 @@ export class HistoryStore {
 	private async appendVersionNow(
 		notePath: string,
 		content: string,
-		meta: { source: VersionSource; name?: string; message?: string; time?: number; typing?: TypingRecording | null }
+		meta: {
+			source: VersionSource;
+			name?: string;
+			message?: string;
+			time?: number;
+			typing?: TypingRecording | null;
+			forkOf?: { time: number; hash: string } | null;
+		}
 	): Promise<VersionMeta> {
 		const t = meta.time ?? this.now();
 		const day = localDayKey(t);
 		const h = hashText(content);
 		const w = countWords(content);
-		const extra: { s: VersionSource; n?: string; m?: string; r?: TypingRecording } = { s: meta.source };
+		const extra: { s: VersionSource; n?: string; m?: string; r?: TypingRecording; f?: [number, string] } = { s: meta.source };
+		if (meta.forkOf) extra.f = [meta.forkOf.time, meta.forkOf.hash];
 		if (meta.name) extra.n = meta.name;
 		if (meta.message) extra.m = meta.message;
 		if (meta.typing && meta.typing.e.length) extra.r = meta.typing;
@@ -277,6 +294,7 @@ export class HistoryStore {
 			seg: seg.file,
 			idx,
 			typing: !!extra.r || undefined,
+			forkOf: meta.forkOf ?? undefined,
 		};
 	}
 
@@ -386,6 +404,10 @@ export class HistoryStore {
 				idx,
 				damaged: broken || undefined,
 				typing: !!r.r || undefined,
+				forkOf:
+					Array.isArray(r.f) && typeof r.f[0] === "number" && typeof r.f[1] === "string"
+						? { time: r.f[0], hash: r.f[1] }
+						: undefined,
 			});
 		});
 		return { versions, labels, damaged };

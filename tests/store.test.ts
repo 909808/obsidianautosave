@@ -170,3 +170,50 @@ describe("history store", () => {
 		expect(first.kind === "session" && first.wordDelta).toBe(2);
 	});
 });
+
+import { buildVersions } from "../src/core/timeline";
+
+describe("branches (forks)", () => {
+	it("restoring an old version starts a branch and keeps the versions you moved past", async () => {
+		const fs = new MemFs();
+		const { store, clock } = makeStore(fs);
+		const save = async (t: string, extra: any = {}) => {
+			clock.t += 60_000;
+			return store.appendVersion("n.md", t, { source: "edit", ...extra });
+		};
+		await save("a");
+		const b = await save("a b");
+		await save("a b c");
+		await save("a b c d");
+		// restore "a b" → new branch; "a b c", "a b c d" stay as a fork
+		const r = await save("a b", { source: "restore", forkOf: { time: b.time, hash: b.hash } });
+		await save("a b x");
+		const reload = await makeStore(fs).store.loadHistory("n.md");
+		const { versions, branches } = buildVersions(reload.versions);
+		expect(versions.length).toBe(6);
+		const cur = branches.find((x) => x.isCurrent)!;
+		expect(cur.versions.map((p) => versions[p].words)).toEqual([1, 2, 2, 3]); // a, a b, (restored) a b, a b x
+		const fork = branches.find((x) => !x.isCurrent)!;
+		expect(fork.versions.map((p) => versions[p].words)).toEqual([3, 4]); // a b c, a b c d
+		expect(versions[fork.from].hash).toBe(b.hash);
+		expect(fork.lane).toBe(1);
+		// the restored version measures its changes against what it was restored from
+		const restored = versions.find((v) => v.hash === r.hash && v.source === "restore")!;
+		expect(versions[restored.parent].hash).toBe(b.hash);
+		expect(restored.unchanged).toBe(true);
+	});
+
+	it("undoing a restore makes the old line current again", () => {
+		const mk = (pos: number, words: number, hash: string, forkOf?: { time: number; hash: string }): any => ({
+			id: String(pos), time: pos * 1000, hash, words, source: forkOf ? "restore" : "edit", device: "d", deviceName: "D", seg: "s", idx: pos, forkOf,
+		});
+		const v = [mk(0, 1, "A"), mk(1, 2, "B"), mk(2, 3, "C"), mk(3, 2, "B", { time: 1000, hash: "B" }), mk(4, 3, "C", { time: 2000, hash: "C" })];
+		const { versions, branches } = buildVersions(v);
+		const cur = branches.find((b) => b.isCurrent)!;
+		expect(cur.versions).toEqual([0, 1, 2, 4]);
+		const fork = branches.find((b) => !b.isCurrent)!;
+		expect(fork.versions).toEqual([3]);
+		expect(fork.from).toBe(1);
+		expect(versions[4].parent).toBe(2);
+	});
+});

@@ -48,6 +48,8 @@ interface VersionFields {
 	m?: string;
 	/** key-by-key typing that led to this version (for replay) */
 	r?: TypingRecording;
+	/** this version was restored from an earlier one: [time, fingerprint] — starts a new branch */
+	f?: [number, string];
 }
 
 export interface FullRecord extends VersionFields {
