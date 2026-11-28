@@ -106,18 +106,73 @@ describe("words + hash + format", () => {
 	});
 });
 
-import { findRemovals } from "../src/core/removed";
+import { scanRemovedPassages } from "../src/core/removed";
+import { TypingRecorder } from "../src/core/typing";
+
+async function scan(texts: string[], typing: Record<number, any> = {}) {
+	const vs = texts.map((_, i) => ({ pos: i, parent: i - 1, hasTyping: !!typing[i] }));
+	return scanRemovedPassages(vs, async (p) => texts[p], async (p) => typing[p] ?? null, { finalText: texts[texts.length - 1] });
+}
 
 describe("removed passages", () => {
 	const para = "It came as three short flashes from the far side of the bay, where no lighthouse had ever stood.";
-	it("finds a deleted paragraph", () => {
-		const r = findRemovals(`Intro line.\n\n${para}\n\nOutro line.`, "Intro line.\n\nOutro line.");
+	it("finds a paragraph deleted all at once", async () => {
+		const r = await scan([`Intro.\n${para}\nOutro.`, "Intro.\nOutro."]);
+		expect(r.map((x) => x.text)).toEqual([para]);
+		expect(r[0].fromPos).toBe(0);
+	});
+	it("finds a paragraph typed over several saves and backspaced away over several saves — in its fullest form", async () => {
+		const steps = [10, 30, 60, para.length];
+		const texts = ["Intro.", ...steps.map((n) => `Intro.\n${para.slice(0, n)}`), `Intro.\n${para.slice(0, 50)}`, `Intro.\n${para.slice(0, 12)}`, "Intro."];
+		const r = await scan(texts);
 		expect(r.length).toBe(1);
 		expect(r[0].text).toBe(para);
+		expect(r[0].fromPos).toBe(4);
 	});
-	it("ignores typo fixes, rewrites and moves", () => {
-		expect(findRemovals("The lamp had not been lit in elevn years.", "The lamp had not been lit in eleven years.")).toEqual([]);
-		expect(findRemovals(`A.\n${para}`, `A.\nIt came as three long flashes from the near side of the harbour, where a lighthouse had always stood.`)).toEqual([]);
-		expect(findRemovals(`${para}\n\nB.`, `B.\n\n${para}`)).toEqual([]);
+	it("finds text typed and deleted between two saves, from the typing record", async () => {
+		const rec = new TypingRecorder();
+		let t = "Intro.";
+		rec.begin(t, 0);
+		let clock = 0;
+		const extra = "\nA whole paragraph that was written quickly and then thrown away before any save.";
+		for (const ch of extra) {
+			rec.record([{ from: t.length, to: t.length, insert: ch }], (clock += 100));
+			t += ch;
+		}
+		for (let i = 0; i < extra.length; i++) {
+			rec.record([{ from: t.length - 1, to: t.length, insert: "" }], (clock += 40));
+			t = t.slice(0, -1);
+		}
+		t += " Done.";
+		const r0 = rec.take(rec.mark(), "Intro.");
+		void r0;
+		// build a record that ends at the saved text "Intro. Done."
+		const rec2 = new TypingRecorder();
+		let u = "Intro.";
+		rec2.begin(u, 0);
+		for (const ch of extra) {
+			rec2.record([{ from: u.length, to: u.length, insert: ch }], (clock += 100));
+			u += ch;
+		}
+		for (let i = 0; i < extra.length; i++) {
+			rec2.record([{ from: u.length - 1, to: u.length, insert: "" }], (clock += 40));
+			u = u.slice(0, -1);
+		}
+		rec2.record([{ from: u.length, to: u.length, insert: " Done." }], (clock += 400));
+		u += " Done.";
+		const typing = rec2.take(rec2.mark(), u);
+		const r = await scan(["Intro.", u], { 1: typing });
+		expect(r.length).toBe(1);
+		expect(r[0].unsaved).toBe(true);
+		expect(r[0].text).toBe(extra.trim());
+	});
+	it("keeps the complete last word when two saves have the same word count", async () => {
+		const r = await scan(["Intro.", `Intro.\n${para.slice(0, -3)}`, `Intro.\n${para}`, "Intro."]);
+		expect(r[0].text).toBe(para);
+	});
+	it("ignores typo fixes, rewrites and moves", async () => {
+		expect(await scan(["The lamp had not been lit in elevn years, not once.", "The lamp had not been lit in eleven years, not once."])).toEqual([]);
+		expect(await scan([`A.\n${para}`, "A.\nIt came as three long flashes from the far side of the harbour, where no lighthouse had ever stood."])).toEqual([]);
+		expect(await scan([`${para}\n\nB.`, `B.\n\n${para}`])).toEqual([]);
 	});
 });

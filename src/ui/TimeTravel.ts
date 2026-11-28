@@ -3,7 +3,7 @@ import type { TimelineVersion } from "../core/timeline";
 import { ReplayPlayer } from "./replay";
 import { icon as setIcon } from "./icons";
 
-/** One card on the band: a single save, a named version, or an editing session. */
+/** One card on the line: a single save, a named version, or an editing session. */
 export interface TravelCard {
 	key: string;
 	/** versions in this card, oldest → newest (the card shows the last one) */
@@ -51,14 +51,19 @@ export interface TravelHost {
 	onClose(card: TravelCard | null): void;
 }
 
-// world units (px on the field)
-const CW = 460;
-const CH = 320;
-const SPACING = CW + 120;
-const LANE = CH + 140;
+// ── the plane ──
+// Cards lie flat on one plane, along a diagonal line (time runs down and to the right).
+// Branches sit on parallel lines, offset across it.
+const CW = 560;
+const CH = 390;
+const SPACING = 780;
+const LANE = 640;
 const GW = 360;
 const GH = 180;
 const BAND = 60;
+const THETA = (26 * Math.PI) / 180;
+const T = { x: Math.cos(THETA), y: Math.sin(THETA) }; // along time
+const N = { x: Math.sin(THETA), y: -Math.cos(THETA) }; // across, toward branches
 const SPEEDS = [1, 1.5, 2, 4, 8];
 
 interface Cam {
@@ -67,12 +72,12 @@ interface Cam {
 	zoom: number;
 	tilt: number;
 	yaw: number;
-	stand: number;
 }
 
-const VIEW: Record<TravelView, { tilt: number; yaw: number; stand: number }> = {
-	flat: { tilt: 0, yaw: 0, stand: 0 },
-	"3d": { tilt: 54, yaw: 34, stand: 1 },
+/** Flat: you're head-on above the card, using it. 3D: you've stepped back to see where you are. */
+const VIEW: Record<TravelView, { tilt: number; yaw: number }> = {
+	flat: { tilt: 0, yaw: 0 },
+	"3d": { tilt: 52, yaw: -8 },
 };
 
 type Focus = { kind: "card"; index: number } | { kind: "ghost"; key: string };
@@ -82,8 +87,10 @@ interface Flight {
 	to: Cam;
 	start: number;
 	dur: number;
-	bump: number;
-	tiltBump: number;
+	/** how far the camera pulls back mid-flight (0–1) */
+	lift: number;
+	/** how far it tilts into 3D mid-flight (deg) */
+	tiltLift: number;
 	ease: (t: number) => number;
 }
 
@@ -121,9 +128,9 @@ export class TimeTravel {
 	private loading = new Set<string>();
 
 	private focus: Focus = { kind: "card", index: 0 };
-	private cam: Cam = { x: 0, y: 0, zoom: 1, ...VIEW["3d"] };
+	private cam: Cam = { x: 0, y: 0, zoom: 1, ...VIEW.flat };
 	private flight: Flight | null = null;
-	private drag: { x: number; camX: number; lastX: number; lastT: number; vel: number; moved: boolean; onCard: boolean } | null = null;
+	private drag: { x: number; y: number; cam: Cam; last: number; lastT: number; vel: number; moved: boolean; onCard: boolean } | null = null;
 	private wheelTimer = 0;
 	private raf = 0;
 	private bandsFor = "";
@@ -137,12 +144,12 @@ export class TimeTravel {
 	constructor(parent: HTMLElement, private host: TravelHost) {
 		const svgNS = "http://www.w3.org/2000/svg";
 		this.el = parent.createDiv({ cls: "vh-tt", attr: { tabindex: "-1" } });
-		this.el.toggleClass("is-3d", host.view() === "3d");
 
 		this.viewport = this.el.createDiv({ cls: "vh-tt-viewport" });
 		this.scene = this.viewport.createDiv({ cls: "vh-tt-scene" });
 		this.floor = this.scene.createDiv({ cls: "vh-tt-floor" });
 		this.bands = this.scene.createDiv({ cls: "vh-tt-bands" });
+		this.viewport.createDiv({ cls: "vh-tt-vignette" });
 
 		const bar = this.el.createDiv({ cls: "vh-tt-bar" });
 		const back = bar.createDiv({ cls: "vh-tt-back", attr: { role: "button", "aria-label": "Back to history  (Esc)" } });
@@ -152,11 +159,11 @@ export class TimeTravel {
 		bar.createDiv({ cls: "vh-tt-name", text: host.noteName });
 		this.hint = bar.createDiv({ cls: "vh-tt-hint", text: "Drag, scroll or use the arrow keys" });
 		const views = bar.createDiv({ cls: "vh-tt-views", attr: { role: "tablist" } });
-		for (const [v, label] of [
-			["flat", "Flat"],
-			["3d", "3D"],
-		] as [TravelView, string][]) {
-			const b = views.createDiv({ cls: "vh-tt-viewbtn", text: label, attr: { role: "tab" } });
+		for (const [v, label, tip] of [
+			["flat", "Flat", "Head-on, to read and use a moment"],
+			["3d", "3D", "Step back to see where you are"],
+		] as [TravelView, string, string][]) {
+			const b = views.createDiv({ cls: "vh-tt-viewbtn", text: label, attr: { role: "tab", "aria-label": tip } });
 			b.addEventListener("click", () => this.setView(v));
 			this.viewBtns.set(v, b);
 		}
@@ -171,7 +178,7 @@ export class TimeTravel {
 
 		this.bindInput();
 		this.resize = new ResizeObserver(() => {
-			if (!this.flight && !this.drag) this.cam = { ...this.cam, ...this.frameFor(this.focus), zoom: this.fitZoom(this.host.view()) };
+			if (!this.flight && !this.drag) this.cam = this.camFor(this.focus, this.host.view());
 			this.layout();
 		});
 		this.resize.observe(this.el);
@@ -194,9 +201,9 @@ export class TimeTravel {
 			this.arrived();
 			return;
 		}
-		// arrive from high above the field and settle onto the moment
-		this.cam = { ...to, zoom: to.zoom * 0.32, tilt: this.host.view() === "flat" ? 0 : to.tilt + 18 };
-		this.flight = { from: { ...this.cam }, to, start: performance.now(), dur: 900, bump: 0, tiltBump: 0, ease: easeOut };
+		// start high above the plane, then come down onto the moment
+		this.cam = { ...to, zoom: to.zoom * 0.3, tilt: 46, yaw: -8 };
+		this.flight = { from: { ...this.cam }, to, start: performance.now(), dur: 1050, lift: 0, tiltLift: 0, ease: easeInOut };
 		this.kick();
 	}
 
@@ -255,41 +262,40 @@ export class TimeTravel {
 		this.el.remove();
 	}
 
-	// ─────────────────────────── camera ───────────────────────────
+	// ─────────────────────────── geometry & camera ───────────────────────────
 
 	private sideWidth(): number {
 		return this.el.parentElement?.hasClass("is-narrow") ? 0 : 264;
+	}
+
+	private cardPos(k: number): { x: number; y: number } {
+		const lane = this.cards[k]?.lane ?? 0;
+		return { x: k * SPACING * T.x + lane * LANE * N.x, y: k * SPACING * T.y + lane * LANE * N.y };
+	}
+
+	private ghostPos(r: TravelRemoved): { x: number; y: number } {
+		const base = this.cardPos(r.card);
+		const lane = this.cards[r.card]?.lane ?? 0;
+		const stack = this.removed.filter((x) => x.card === r.card).indexOf(r);
+		// main line: removed passages hang off the far side from branches
+		const dir = lane === 0 ? -1 : 1;
+		const d = CH / 2 + 150 + GH / 2 + stack * (GH + 50);
+		return { x: base.x + dir * d * N.x, y: base.y + dir * d * N.y };
+	}
+
+	private posOf(f: Focus): { x: number; y: number } {
+		if (f.kind === "card") return this.cardPos(f.index);
+		const r = this.removed.find((x) => x.key === f.key);
+		return r ? this.ghostPos(r) : { x: 0, y: 0 };
 	}
 
 	private fitZoom(view: TravelView): number {
 		const W = this.viewport.clientWidth - this.sideWidth();
 		const H = this.viewport.clientHeight;
 		if (!W || !H) return 1;
-		// Flat is the overview: pull back far enough to see the rows above and below
-		return view === "flat"
-			? Math.min(0.9, (W * 0.46) / CW, (H * 0.9) / (2 * LANE + CH * 0.4))
-			: Math.min(1, (W * 0.5) / CW, (H * 0.5) / CH);
-	}
-
-	private posOf(f: Focus): { x: number; y: number } {
-		if (f.kind === "card") {
-			const c = this.cards[f.index];
-			return { x: f.index * SPACING, y: -(c?.lane ?? 0) * LANE };
-		}
-		const r = this.removed.find((x) => x.key === f.key);
-		return r ? this.ghostPos(r) : { x: 0, y: 0 };
-	}
-
-	private ghostPos(r: TravelRemoved): { x: number; y: number } {
-		const card = this.cards[r.card];
-		const base = { x: r.card * SPACING, y: -(card?.lane ?? 0) * LANE };
-		const stack = this.removed.filter((x) => x.card === r.card).indexOf(r);
-		const dir = (card?.lane ?? 0) === 0 ? 1 : -1;
-		return { x: base.x, y: base.y + dir * (CH / 2 + 220 + GH / 2 + stack * (GH + 60)) };
-	}
-
-	private frameFor(f: Focus) {
-		return this.posOf(f);
+		// Flat: the moment fills the view, readable. 3D: far enough back to see the line around you.
+		// (Flat never scales a card past its natural size, so its text stays sharp)
+		return view === "flat" ? Math.min(1, (W * 0.6) / CW, (H * 0.7) / CH) : Math.min(0.55, (W * 0.3) / CW, (H * 0.36) / CH);
 	}
 
 	private camFor(f: Focus, view: TravelView): Cam {
@@ -297,48 +303,54 @@ export class TimeTravel {
 		return { x: p.x, y: p.y, zoom: this.fitZoom(view), ...VIEW[view] };
 	}
 
+	/** Moving between moments: rise off the plane, travel along it, and come back down. */
 	go(f: Focus): void {
 		this.noteInteraction();
 		const same = f.kind === this.focus.kind && (f.kind === "card" ? f.index === (this.focus as { index: number }).index : f.key === (this.focus as { key: string }).key);
-		if (same && !this.flight && !this.drag && this.atRest()) return;
-		this.stopReplay();
-		this.focus = f;
 		const view = this.host.view();
 		const to = this.camFor(f, view);
+		if (same && !this.flight && !this.drag && Math.hypot(this.cam.x - to.x, this.cam.y - to.y) < 1) return;
+		this.stopReplay();
+		this.focus = f;
 		const from = { ...this.cam };
-		const dist = Math.abs(to.x - from.x) / SPACING + (Math.abs(to.y - from.y) / LANE) * 1.6;
-		const long = dist > 1.3;
-		this.flight = reduceMotion()
-			? { from: to, to, start: performance.now(), dur: 1, bump: 0, tiltBump: 0, ease: easeOut }
-			: {
-					from,
-					to,
-					start: performance.now(),
-					dur: long ? clamp(560 + dist * 85, 560, 1350) : 380,
-					// a long jump lifts off the field, sweeps across it and dives back in
-					bump: long ? clamp(0.14 + dist * 0.05, 0, 0.6) : 0,
-					tiltBump: long ? (view === "flat" ? clamp(dist * 9, 14, 42) : 10) : 0,
-					ease: long ? easeInOut : easeOut,
-			  };
+		const dist = Math.hypot(to.x - from.x, to.y - from.y) / SPACING;
+		const long = dist > 1.4;
+		if (reduceMotion()) {
+			this.flight = { from: to, to, start: performance.now(), dur: 1, lift: 0, tiltLift: 0, ease: easeOut };
+		} else if (view === "flat") {
+			this.flight = {
+				from,
+				to,
+				start: performance.now(),
+				dur: long ? clamp(640 + dist * 90, 640, 1400) : 560,
+				lift: long ? clamp(0.3 + dist * 0.06, 0, 0.72) : dist < 0.05 ? 0 : 0.2,
+				tiltLift: long ? clamp(24 + dist * 4, 24, 46) : dist < 0.05 ? 0 : 18,
+				ease: easeInOut,
+			};
+		} else {
+			this.flight = {
+				from,
+				to,
+				start: performance.now(),
+				dur: long ? clamp(560 + dist * 80, 560, 1250) : 420,
+				lift: long ? clamp(0.12 + dist * 0.04, 0, 0.45) : 0,
+				tiltLift: long ? 8 : 0,
+				ease: long ? easeInOut : easeOut,
+			};
+		}
 		this.markFocus();
 		this.markGraph();
 		this.kick();
-	}
-
-	private atRest(): boolean {
-		const to = this.camFor(this.focus, this.host.view());
-		return Math.abs(this.cam.x - to.x) < 0.5 && Math.abs(this.cam.y - to.y) < 0.5;
 	}
 
 	setView(v: TravelView): void {
 		if (v === this.host.view()) return;
 		this.host.setView(v);
 		this.markViews();
-		this.el.toggleClass("is-3d", v === "3d");
 		const to = this.camFor(this.focus, v);
 		this.flight = reduceMotion()
-			? { from: to, to, start: performance.now(), dur: 1, bump: 0, tiltBump: 0, ease: easeOut }
-			: { from: { ...this.cam }, to, start: performance.now(), dur: 820, bump: 0.12, tiltBump: 0, ease: easeInOut };
+			? { from: to, to, start: performance.now(), dur: 1, lift: 0, tiltLift: 0, ease: easeOut }
+			: { from: { ...this.cam }, to, start: performance.now(), dur: 900, lift: 0.08, tiltLift: 0, ease: easeInOut };
 		this.kick();
 	}
 
@@ -369,10 +381,9 @@ export class TimeTravel {
 			this.cam = {
 				x: lerp(f.from.x, f.to.x, e),
 				y: lerp(f.from.y, f.to.y, e),
-				zoom: lerp(f.from.zoom, f.to.zoom, e) * (1 - f.bump * m),
-				tilt: lerp(f.from.tilt, f.to.tilt, e) + f.tiltBump * m,
-				yaw: lerp(f.from.yaw, f.to.yaw, e),
-				stand: lerp(f.from.stand, f.to.stand, e),
+				zoom: lerp(f.from.zoom, f.to.zoom, e) * (1 - f.lift * m),
+				tilt: lerp(f.from.tilt, f.to.tilt, e) + f.tiltLift * m,
+				yaw: lerp(f.from.yaw, f.to.yaw, e) - (f.tiltLift ? 6 * m : 0),
 			};
 			if (t >= 1) {
 				this.cam = { ...f.to };
@@ -389,20 +400,20 @@ export class TimeTravel {
 		const H = this.viewport.clientHeight;
 		if (!W || !H || !this.cards.length) return;
 		const c = this.cam;
+		const depth = clamp(c.tilt / 52, 0, 1); // 0 = head-on, 1 = stepped back
 		const cx = (W - this.sideWidth()) / 2;
-		// in 3D the cards stand up off the band, so the band sits lower on screen
-		const cy = H * (0.5 + c.stand * 0.17);
+		const cy = H * (0.5 + depth * 0.06);
 		this.viewport.style.perspectiveOrigin = `${cx}px ${cy}px`;
+		this.viewport.style.setProperty("--vh-depth", depth.toFixed(3));
 		this.scene.style.transform =
 			`translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0) scale(${c.zoom.toFixed(4)}) ` +
 			`rotateX(${c.tilt.toFixed(3)}deg) rotateZ(${c.yaw.toFixed(3)}deg) translate3d(${(-c.x).toFixed(1)}px, ${(-c.y).toFixed(1)}px, 0)`;
-		// the floor follows the camera; its pattern stays put in the world
 		this.floor.style.transform = `translate3d(${(c.x - 3000).toFixed(1)}px, ${(c.y - 3000).toFixed(1)}px, -2px)`;
 		this.floor.style.backgroundPosition = `${(-c.x).toFixed(1)}px ${(-c.y).toFixed(1)}px`;
 
-		const fit = this.fitZoom(this.host.view());
-		const reach = clamp(Math.ceil(3.2 * (fit / Math.max(0.05, c.zoom))), 3, 16);
-		const centre = c.x / SPACING;
+		const fit = this.fitZoom("flat");
+		const centre = (c.x * T.x + c.y * T.y) / SPACING;
+		const reach = clamp(Math.ceil(2.4 * (fit / Math.max(0.05, c.zoom))), 2, 16);
 		const lo = Math.max(0, Math.floor(centre - reach));
 		const hi = Math.min(this.cards.length - 1, Math.ceil(centre + reach));
 		this.syncBands(lo, hi);
@@ -417,13 +428,11 @@ export class TimeTravel {
 		const fk = this.focus.kind === "card" ? this.focus.index : -1;
 		for (let k = lo; k <= hi; k++) {
 			const ce = this.cardEls.get(k) ?? this.makeCard(k);
-			const p = { x: k * SPACING, y: -this.cards[k].lane * LANE };
-			this.place(ce, p, CW, CH, k === fk, Math.abs(k - centre));
+			this.place(ce, this.cardPos(k), CW, CH, k === fk, Math.abs(k - centre), depth);
 		}
 		for (const r of this.removed) {
-			const inRange = r.card >= lo && r.card <= hi;
 			let ge = this.ghostEls.get(r.key);
-			if (!inRange) {
+			if (r.card < lo || r.card > hi) {
 				if (ge) {
 					ge.el.remove();
 					ge.shadow.remove();
@@ -433,83 +442,82 @@ export class TimeTravel {
 			}
 			if (!ge) ge = this.makeGhost(r);
 			const focused = this.focus.kind === "ghost" && this.focus.key === r.key;
-			this.place(ge, this.ghostPos(r), GW, GH, focused, Math.abs(r.card - centre), 0.55);
+			this.place(ge, this.ghostPos(r), GW, GH, focused, Math.abs(r.card - centre) + 0.6, depth);
 		}
 	}
 
-	/** Cards lie on the band in Flat view and rise to face you in 3D. */
-	private place(ce: CardEl, p: { x: number; y: number }, w: number, h: number, focused: boolean, dist: number, standFactor = 0.84): void {
-		const c = this.cam;
-		const s = c.stand * (focused ? 1 : standFactor);
-		const lift = 3 + 34 * s;
-		ce.el.style.transform =
-			`translate3d(${(p.x - w / 2).toFixed(1)}px, ${(p.y - h / 2).toFixed(1)}px, ${lift.toFixed(1)}px) ` +
-			`rotateZ(${(-c.yaw * s).toFixed(3)}deg) rotateX(${(-c.tilt * s).toFixed(3)}deg)`;
-		// later moments sit nearer the camera in 3D, so let them step aside sooner
-		const ahead = ce.el.dataset.index !== undefined && this.focus.kind === "card" ? Number(ce.el.dataset.index) - this.focus.index : 0;
-		const fade = clamp(1.25 - dist * 0.16 - (ahead > 0 ? ahead * 0.22 * c.stand : 0), 0.12, 1);
-		ce.el.style.opacity = (focused ? 1 : fade).toFixed(3);
-		const off = 10 + 34 * c.stand;
-		ce.shadow.style.transform = `translate3d(${(p.x - w / 2 + off * 0.5).toFixed(1)}px, ${(p.y - h / 2 + off).toFixed(1)}px, 0)`;
-		ce.shadow.style.opacity = ((focused ? 1 : fade) * (0.55 + 0.45 * c.stand)).toFixed(3);
+	/** Every card lies flat on the plane; the one you're on is clear, the rest recede. */
+	private place(ce: CardEl, p: { x: number; y: number }, w: number, h: number, focused: boolean, dist: number, depth: number): void {
+		ce.el.style.transform = `translate3d(${(p.x - w / 2).toFixed(1)}px, ${(p.y - h / 2).toFixed(1)}px, ${focused ? 3 : 1}px)`;
+		// head-on, the others are half there at the edges; stepped back, they fade with distance
+		const far = clamp(1.15 - dist * 0.17, 0.15, 1);
+		const op = focused ? 1 : lerp(clamp(0.5 - (dist - 1) * 0.15, 0.12, 0.5), far, depth);
+		ce.el.style.opacity = op.toFixed(3);
+		ce.shadow.style.transform = `translate3d(${(p.x - w / 2 + 6).toFixed(1)}px, ${(p.y - h / 2 + 10).toFixed(1)}px, 0)`;
+		ce.shadow.style.opacity = (op * (0.6 + 0.4 * depth)).toFixed(3);
 	}
 
-	/** The coloured band each line of moments sits on, the bends where branches leave it, and the "now" crossing. */
+	/** A bar from a to b on the plane. */
+	private seg(cls: string, ax: number, ay: number, bx: number, by: number, thick: number): HTMLElement {
+		const d = this.bands.createDiv({ cls });
+		const len = Math.hypot(bx - ax, by - ay);
+		const ang = Math.atan2(by - ay, bx - ax);
+		d.style.width = `${len.toFixed(1)}px`;
+		d.style.height = `${thick}px`;
+		d.style.borderRadius = `${thick / 2}px`;
+		d.style.transform = `translate3d(${ax.toFixed(1)}px, ${(ay - thick / 2).toFixed(1)}px, 0) rotate(${ang.toFixed(5)}rad)`;
+		return d;
+	}
+
+	/** The coloured line each run of moments sits on, the bends where branches leave it, and the "now" crossing. */
 	private syncBands(lo: number, hi: number): void {
 		const sig = `${lo}:${hi}:${this.cards.length}:${this.removed.length}`;
 		if (sig === this.bandsFor) return;
 		this.bandsFor = sig;
-		const b = this.bands;
-		b.empty();
+		this.bands.empty();
 		const lanes = new Map<number, { a: number; z: number }>();
 		this.cards.forEach((c, k) => {
 			const l = lanes.get(c.lane);
 			if (!l) lanes.set(c.lane, { a: k, z: k });
 			else l.z = k;
 		});
-		const rect = (cls: string, x: number, y: number, w: number, h: number) => {
-			const d = b.createDiv({ cls });
-			d.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
-			d.style.width = `${w.toFixed(1)}px`;
-			d.style.height = `${h.toFixed(1)}px`;
-			return d;
-		};
+		const at = (k: number, lane: number, along = 0) => ({
+			x: (k * SPACING + along) * T.x + lane * LANE * N.x,
+			y: (k * SPACING + along) * T.y + lane * LANE * N.y,
+		});
 		for (const [lane, { a, z }] of lanes) {
-			// branches start at their first card; the current line runs to the edge of "now"
 			const from = Math.max(a, lo - 1);
 			const to = Math.min(z, hi + 1);
 			if (to < from) continue;
-			const x0 = from * SPACING - (from === a ? CW * 0.2 : SPACING);
-			const x1 = to * SPACING + (to === z ? (lane === 0 ? SPACING * 0.75 : CW * 0.2) : SPACING);
-			rect(lane === 0 ? "vh-tt-band" : "vh-tt-band is-branch", x0, -lane * LANE - BAND / 2, x1 - x0, BAND);
+			const p0 = at(from, lane, from === a ? -CW * 0.35 : -SPACING);
+			const p1 = at(to, lane, to === z ? (lane === 0 ? SPACING * 0.62 : CW * 0.35) : SPACING);
+			this.seg(lane === 0 ? "vh-tt-band" : "vh-tt-band is-branch", p0.x, p0.y, p1.x, p1.y, BAND);
 		}
-		// bends: from the moment a branch grew from, up onto its own line
+		// bends: from the moment a branch grew from, across to its own line
 		this.cards.forEach((c, k) => {
 			const p = c.parentCard;
 			if (p < 0 || this.cards[p].lane === c.lane || k < lo - 2 || p > hi + 2) return;
-			const yFrom = -this.cards[p].lane * LANE;
-			const yTo = -c.lane * LANE;
-			const top = Math.min(yFrom, yTo) - BAND / 2;
-			const bend = rect("vh-tt-bend", p * SPACING - BAND / 2, top, k * SPACING - p * SPACING + BAND / 2 - CW * 0.2, Math.abs(yFrom - yTo) + BAND);
-			if (yTo > yFrom) bend.addClass("is-down");
+			const pl = this.cards[p].lane;
+			const a0 = at(p, pl);
+			const a1 = at(p, c.lane);
+			const a2 = at(k, c.lane, -CW * 0.35);
+			this.seg("vh-tt-band is-branch", a0.x, a0.y, a1.x, a1.y, BAND);
+			this.seg("vh-tt-band is-branch", a1.x, a1.y, a2.x, a2.y, BAND);
 		});
 		// removed passages hang off the moment they were removed
 		for (const r of this.removed) {
 			if (r.card < lo || r.card > hi) continue;
+			const b = this.cardPos(r.card);
 			const g = this.ghostPos(r);
-			const base = -(this.cards[r.card]?.lane ?? 0) * LANE;
-			const y0 = Math.min(base, g.y);
-			rect("vh-tt-tether", r.card * SPACING - 1, y0, 2, Math.abs(g.y - base));
+			this.seg("vh-tt-tether", b.x, b.y, g.x, g.y, 2);
 		}
-		// the crossing at "now"
+		// the crossing at "now", running across every line
 		const last = this.cards.length - 1;
 		if (last >= lo - 2 && last <= hi + 2) {
 			const maxLane = this.cards.reduce((m, c) => Math.max(m, c.lane), 0);
-			const top = -maxLane * LANE - CH / 2 - 140;
-			const bottom = CH / 2 + 140 + (this.removed.length ? GH + 290 : 0);
-			rect("vh-tt-now", last * SPACING + SPACING * 0.5 - 46, top, 92, bottom - top);
-			const lbl = b.createDiv({ cls: "vh-tt-now-label", text: "Now" });
-			lbl.style.transform = `translate3d(${(last * SPACING + SPACING * 0.5 - 46).toFixed(1)}px, ${(bottom - 34).toFixed(1)}px, 1px)`;
+			const s0 = at(last, -1.1, SPACING * 0.5);
+			const s1 = at(last, maxLane + 0.8, SPACING * 0.5);
+			this.seg("vh-tt-now", s0.x, s0.y, s1.x, s1.y, 84);
 		}
 	}
 
@@ -683,7 +691,6 @@ export class TimeTravel {
 			const on = !this.host.skipPauses();
 			this.host.setSkipPauses(on);
 			skip.toggleClass("is-active", on);
-			// pauses change the timing, so start this replay again
 			if (this.focus.kind === "card") {
 				const k = this.focus.index;
 				this.stopReplay();
@@ -708,7 +715,7 @@ export class TimeTravel {
 		for (let i = k - 2; i <= k + 2; i++) if (this.cards[i]) this.ensureContent(this.cards[i]);
 		window.setTimeout(() => {
 			if (this.focus.kind === "card" && this.focus.index === k && !this.flight && !this.drag) void this.startReplay(k);
-		}, reduceMotion() ? 0 : 260);
+		}, reduceMotion() ? 0 : 240);
 	}
 
 	private async startReplay(k: number): Promise<void> {
@@ -766,20 +773,32 @@ export class TimeTravel {
 
 	// ─────────────────────────── input ───────────────────────────
 
+	/** Position along the line of time, in cards. */
+	private along(x: number, y: number): number {
+		return (x * T.x + y * T.y) / SPACING;
+	}
+
+	private nearestCard(x: number, y: number): number {
+		const t = this.along(x, y);
+		const k = clamp(Math.round(t), 0, this.cards.length - 1);
+		return k;
+	}
+
 	private bindInput(): void {
 		const vp = this.viewport;
 		vp.addEventListener("pointerdown", (e) => {
 			if (e.button !== 0) return;
 			const t = e.target as HTMLElement;
 			const onFocusText = !!t.closest(".vh-tt-card.is-focus .vh-tt-cbody, .vh-tt-cctl, .vh-tt-copts");
-			this.drag = { x: e.clientX, camX: this.cam.x, lastX: e.clientX, lastT: performance.now(), vel: 0, moved: false, onCard: onFocusText };
+			this.drag = { x: e.clientX, y: e.clientY, cam: { ...this.cam }, last: 0, lastT: performance.now(), vel: 0, moved: false, onCard: onFocusText };
 			if (!onFocusText) vp.setPointerCapture(e.pointerId);
 		});
 		vp.addEventListener("pointermove", (e) => {
 			const d = this.drag;
 			if (!d || d.onCard) return;
 			const dx = e.clientX - d.x;
-			if (!d.moved && Math.abs(dx) > 5) {
+			const dy = e.clientY - d.y;
+			if (!d.moved && Math.hypot(dx, dy) > 5) {
 				d.moved = true;
 				this.flight = null;
 				this.stopReplay();
@@ -787,14 +806,19 @@ export class TimeTravel {
 				this.noteInteraction();
 			}
 			if (!d.moved) return;
+			// slide along the line of time, following the hand
 			const now = performance.now();
-			const per = 1 / Math.max(0.2, this.cam.zoom);
+			const s = (dx * T.x + dy * T.y) / Math.max(0.15, this.cam.zoom);
+			const base = this.along(d.cam.x, d.cam.y) * SPACING;
 			const max = (this.cards.length - 1) * SPACING;
-			const raw = d.camX - dx * per * 1.15;
-			this.cam.x = raw < 0 ? raw * 0.35 : raw > max ? max + (raw - max) * 0.35 : raw;
+			const raw = base - s;
+			const a = raw < 0 ? raw * 0.35 : raw > max ? max + (raw - max) * 0.35 : raw;
+			const off = { x: d.cam.x - base * T.x, y: d.cam.y - base * T.y };
+			this.cam.x = off.x + a * T.x;
+			this.cam.y = off.y + a * T.y;
 			const dt = Math.max(1, now - d.lastT);
-			d.vel = 0.7 * d.vel + 0.3 * ((-(e.clientX - d.lastX) * per * 1.15) / dt) * 1000;
-			d.lastX = e.clientX;
+			d.vel = 0.7 * d.vel + 0.3 * ((a - d.last) / dt) * 1000;
+			d.last = a;
 			d.lastT = now;
 			this.layout();
 		});
@@ -811,8 +835,8 @@ export class TimeTravel {
 				else if (card?.dataset.ghost) this.go({ kind: "ghost", key: card.dataset.ghost });
 				return;
 			}
-			const projected = this.cam.x + clamp(d.vel, -4000, 4000) * 0.18;
-			this.go({ kind: "card", index: this.nearestCard(projected) });
+			const a = this.along(this.cam.x, this.cam.y) * SPACING + clamp(d.vel, -5000, 5000) * 0.16;
+			this.go({ kind: "card", index: clamp(Math.round(a / SPACING), 0, this.cards.length - 1) });
 		};
 		vp.addEventListener("pointerup", end);
 		vp.addEventListener("pointercancel", end);
@@ -828,12 +852,15 @@ export class TimeTravel {
 				this.noteInteraction();
 				this.flight = null;
 				this.stopReplay();
-				const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+				const delta = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * 1.6;
+				const base = this.along(this.cam.x, this.cam.y) * SPACING;
 				const max = (this.cards.length - 1) * SPACING;
-				this.cam.x = clamp(this.cam.x + delta * 1.6, -SPACING * 0.3, max + SPACING * 0.3);
+				const a = clamp(base + delta, -SPACING * 0.3, max + SPACING * 0.3);
+				this.cam.x += (a - base) * T.x;
+				this.cam.y += (a - base) * T.y;
 				this.layout();
 				window.clearTimeout(this.wheelTimer);
-				this.wheelTimer = window.setTimeout(() => this.go({ kind: "card", index: this.nearestCard(this.cam.x) }), 140);
+				this.wheelTimer = window.setTimeout(() => this.go({ kind: "card", index: this.nearestCard(this.cam.x, this.cam.y) }), 140);
 			},
 			{ passive: false }
 		);
@@ -846,6 +873,7 @@ export class TimeTravel {
 			else if (e.key === "Home") this.go({ kind: "card", index: 0 });
 			else if (e.key === "End") this.go({ kind: "card", index: this.cards.length - 1 });
 			else if (e.key === " ") this.player?.toggle();
+			else if (e.key === "v") this.setView(this.host.view() === "flat" ? "3d" : "flat");
 			else return;
 			e.preventDefault();
 		});
@@ -874,12 +902,6 @@ export class TimeTravel {
 			if (scrubbing) scrub(e);
 		});
 		this.graph.addEventListener("pointerup", () => (scrubbing = false));
-	}
-
-	/** Nearest card along time, preferring the line the camera is on. */
-	private nearestCard(x: number): number {
-		const k = clamp(Math.round(x / SPACING), 0, this.cards.length - 1);
-		return k;
 	}
 
 	// ─────────────────────────── side timeline ───────────────────────────

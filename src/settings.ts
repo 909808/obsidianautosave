@@ -54,7 +54,7 @@ export const DEFAULT_SETTINGS: VHSettings = {
 	replay: "loop",
 	replaySpeed: 1,
 	skipPauses: true,
-	travelView: "3d",
+	travelView: "flat",
 };
 
 export function parseExtensions(s: string): string[] {

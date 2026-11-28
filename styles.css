@@ -473,6 +473,24 @@
 	color: var(--text-faint);
 }
 /* passages you wrote and later deleted */
+.vh-passage {
+	margin-top: 10px;
+	padding: 22px 26px 18px;
+	border-radius: 12px;
+	background: var(--background-secondary);
+	border: 1px solid var(--vh-hair);
+}
+.vh-passage-text {
+	white-space: pre-wrap;
+}
+.vh-passage-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 18px;
+	font-family: var(--font-interface);
+	white-space: normal;
+}
 .vh-item.vh-removed {
 	padding-top: 3px;
 	padding-bottom: 4px;
@@ -668,6 +686,7 @@
 	left: 0;
 	top: 0;
 	box-sizing: border-box;
+	transform-origin: 0 50%;
 }
 .vh-tt-band {
 	border-radius: 30px;
@@ -688,7 +707,21 @@
 	border-bottom-left-radius: 96px;
 }
 .vh-tt-tether {
-	border-left: 2px dashed rgba(var(--vh-ink-rgb), 0.18);
+	background: repeating-linear-gradient(90deg, rgba(var(--vh-ink-rgb), 0.22) 0 9px, transparent 9px 18px);
+}
+/* head-on, the rest of the plane falls away toward the edges */
+.vh-tt-vignette {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: 0;
+	right: 264px;
+	pointer-events: none;
+	background: radial-gradient(ellipse 58% 64% at 50% 50%, transparent 52%, var(--vh-field-b) 100%);
+	opacity: calc(1 - var(--vh-depth, 0));
+}
+.vh-view.is-narrow .vh-tt-vignette {
+	right: 0;
 }
 .vh-tt-now {
 	border-radius: 46px;
@@ -874,9 +907,9 @@
 	flex: 1;
 	min-height: 0;
 	overflow: hidden;
-	padding: 16px 22px 20px;
+	padding: 18px 26px 22px;
 	font-family: var(--font-text);
-	font-size: 14.5px;
+	font-size: 15.5px;
 	line-height: 1.62;
 	color: var(--text-muted);
 	white-space: pre-wrap;

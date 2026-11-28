@@ -17,7 +17,9 @@ Open it from the clock button on any note, the **Saved** indicator in the status
 - **Compare** shows how an old version differs from your note now. **Click any single change to undo just that part.**
 - **Read** shows the version as formatted text.
 - **Restore** never overwrites anything. Your current text is saved first, the old version becomes the current one, and everything after it stays intact as a **branch**. Undoing a restore makes that branch current again.
-- **Removed passages:** paragraphs you wrote and later deleted show up in the list under the moment they disappeared. Click one to see it, or right-click to **Put back into the note**.
+- **Removed passages:** anything you wrote and later deleted (a paragraph, or six words or more) shows up under the moment it disappeared. That includes text removed gradually while holding backspace, and text typed and deleted before it was ever saved, recovered from the typing record. Click one to see it on its own and **Put back** into your note, copy it, or restore the version that had it.
+
+![A removed passage](docs/removed-passage.png)
 - **The ⋯ menu** lets you:
   - name a version
   - copy its text
@@ -27,24 +29,18 @@ Open it from the clock button on any note, the **Saved** indicator in the status
 
 ## Time Travel
 
-Press **Time Travel** (or `T`). Every moment in the note's life becomes a card on a coloured band: green in light mode, purple in dark mode.
+Press **Time Travel** (or `T`). Every moment in the note's life is a card lying on one plane, along a diagonal line. The line is green in light mode and purple in dark mode. Branches run on parallel lines and bend off where they began, and a quiet strip crosses the lines at **now**.
 
-- **Two views, one at a time:**
-  - **Flat** is a top-down overview of the band. Branches bend off onto their own rows, and a quiet **Now** strip crosses them all.
-  - **3D** tilts the field: cards rise off the band and face you, with the past stepping back behind.
-  - Switching between them moves the camera; nothing is redrawn from scratch.
-- **Moving through time:**
-  - Drag the field (it keeps your momentum), scroll, or use the arrow keys.
-  - Click any card, or click the **Timeline** on the right (it shows branches as lanes).
-  - Jumping several moments or onto a branch pulls the camera back over the field, sweeps across, and dives into the card. Single steps just glide.
-- **Live typing:** the card you're on replays how it was typed, key by key, in real time, with deleted text folding closed as it goes.
-  - The gear on the card opens speed options (1× to 8×) and *Skip long pauses*.
-  - `Space` pauses, and **Restore** brings that moment back.
-- **Removed passages:** a paragraph you wrote and later deleted hangs off the moment it was removed as its own card, with **Put back** to return it to your note.
+- **Flat** is for *using* a moment. You're head-on above the card: it's full size and readable, and its typing replays live, key by key, in real time. The rest of the line runs off to the corners, half-faded.
+- **3D** is for seeing *where you are*. The camera steps back and tilts over the same plane, so you see the line, its branches and removed passages around you.
+- **Moving between moments passes through 3D.**
+  - The camera lifts off the plane, travels along the line and comes back down head-on on the next card.
+  - A longer jump (several moments back, or onto a branch) lifts higher and sweeps further.
+  - Switching between Flat and 3D (`V`) is the same camera moving, not a different screen.
+- **Ways to move:** drag the plane (it keeps your momentum), scroll, use the arrow keys, click a card, or click or drag along the **Timeline** on the right.
+- **Playback:** the gear on the card opens speeds (1× to 8×) and *Skip long pauses*. `Space` pauses, and **Restore** brings that moment back.
 
 The regular history view never animates. Replay only happens in Time Travel.
-
-![Time Travel, flat](docs/time-travel-flat-dark.png)
 
 ## Safety net
 
@@ -88,6 +84,7 @@ To protect notes you haven't edited yet, run **Snapshot every note** once from t
 | `T` | open Time Travel | |
 | Space | | pause / play typing |
 | Drag / scroll | | move through time |
+| `V` | | switch Flat / 3D |
 | Esc | | back to history |
 
 ## For developers
