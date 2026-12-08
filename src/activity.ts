@@ -2,6 +2,7 @@ import { Editor, MarkdownFileInfo, MarkdownView, TAbstractFile, TFile, debounce 
 import type VersionHistoryPlugin from "./main";
 import { ActivityLog, ClipboardTrail, clipHash, linkContext } from "./core/activity";
 import { VIEW_TYPE_HISTORY } from "./ui/viewType";
+import { KeyLog, modsOf, placeOf } from "./keylog";
 
 const TICK_MS = 2000;
 const FLUSH_EVERY = 5; // ticks
@@ -16,6 +17,8 @@ type Mode = "read" | "live" | "source";
  */
 export class ActivityTracker {
 	readonly log: ActivityLog;
+	/** every keystroke in Obsidian (its own switch: "Every keystroke") */
+	readonly keys: KeyLog;
 	private clip = new ClipboardTrail();
 	private active = "";
 	/** the last note you were in (for where a new note came from) */
@@ -34,6 +37,17 @@ export class ActivityTracker {
 
 	constructor(private plugin: VersionHistoryPlugin) {
 		this.log = new ActivityLog(plugin.app.vault.adapter, { root: () => plugin.store.root, device: () => plugin.deviceId });
+		this.keys = new KeyLog((data, time) => {
+			try {
+				this.log.log("keys", data, time);
+			} catch {
+				/* never let logging get in the way */
+			}
+		});
+	}
+
+	private get keysOn(): boolean {
+		return this.plugin.settings.enabled && this.plugin.settings.recordKeys;
 	}
 
 	private get on(): boolean {
@@ -85,11 +99,52 @@ export class ActivityTracker {
 		const poke = this.guard(() => this.poke());
 		for (const type of ["mousemove", "pointerdown", "keydown", "wheel"] as const) p.registerDomEvent(document, type, poke, { capture: true, passive: true });
 		p.registerInterval(window.setInterval(this.guard(() => this.tick()), TICK_MS));
+		// every keystroke, in the main window and any pop-out window
+		this.listenForKeys(document);
+		p.registerEvent(workspace.on("window-open", this.guard((win: { doc: Document }) => this.listenForKeys(win.doc))));
 		this.checkActive();
+	}
+
+	private listenForKeys(doc: Document): void {
+		const p = this.plugin;
+		p.registerDomEvent(doc, "keydown", this.guard((e: KeyboardEvent) => this.onKeyDown(e)), { capture: true, passive: true });
+		p.registerDomEvent(doc, "keyup", this.guard((e: KeyboardEvent) => this.keys.keyup(e.code || e.key, Date.now())), { capture: true, passive: true });
+	}
+
+	private onKeyDown(e: KeyboardEvent): void {
+		if (!this.keysOn || !e.key) return;
+		// not `instanceof Element`: a pop-out window has its own Element
+		const t = e.target as (Element & { type?: string }) | null;
+		const target = t && typeof t.closest === "function" ? t : null;
+		const place = placeOf(
+			target,
+			() => this.fileOfElement(target),
+			(path) => this.tracked(path)
+		);
+		this.keys.keydown({
+			time: Date.now(),
+			key: e.key,
+			code: e.code || e.key,
+			mods: modsOf(e),
+			repeat: e.repeat,
+			place,
+		});
+	}
+
+	/** The note or file of the tab an element is in. */
+	private fileOfElement(el: Element | null): string | undefined {
+		if (!el) return undefined;
+		let found: string | undefined;
+		this.plugin.app.workspace.iterateAllLeaves((leaf) => {
+			if (found || !leaf.view.containerEl.contains(el)) return;
+			found = (leaf.view as { file?: TFile | null }).file?.path;
+		});
+		return found;
 	}
 
 	async flush(): Promise<void> {
 		this.flushSelection();
+		this.keys.flush();
 		await this.log.flush();
 	}
 
@@ -138,6 +193,7 @@ export class ActivityTracker {
 
 	/** Every couple of seconds: reading position, reading mode, idle, and writing the log out. */
 	private tick(): void {
+		this.keys.tick(Date.now());
 		this.checkActive();
 		if (this.focused && !this.idle && Date.now() - this.lastPoke > IDLE_MS) {
 			this.idle = true;

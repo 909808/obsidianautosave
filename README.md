@@ -32,7 +32,7 @@ The icon at the bottom right shows that your note is saved. It never changes siz
 **Settings** come in three groups:
 
 - **Saving:** AutoSave on/off, how often, file types, folders to skip, snapshot.
-- **What's recorded:** typing, activity, deleted notes, the history folder, space used.
+- **What's recorded:** typing, activity, every keystroke, deleted notes, the history folder, space used.
 - **Display:** the status bar icon, plus the history button on notes, the sidebar icon and right-click menu items (all three off by default).
 
 The history view remembers whether you last used Changes, Compare or Read, and whether unchanged text was hidden.
@@ -87,7 +87,8 @@ Search is fast even across years of notes. Each note keeps a search index (its w
 ## What's recorded
 
 - **Every version** of every note, as text.
-- **Every keystroke**, with timing, alongside each version. Pastes, cuts, undos, redos, drag-and-drops and autocompletes are tagged.
+- **Your typing in each note**, keystroke by keystroke with timing, alongside each version. Pastes, cuts, undos, redos, drag-and-drops and autocompletes are tagged.
+- **Every key you press anywhere in Obsidian**: notes, titles, search, the command palette, renames, Canvas, dialogs, in pop-out windows too. Each key comes with when it was pressed, how long it was held, the modifiers, and where you were.
 - **How you work** (the activity log):
   - which note you're in and how you're viewing it
   - how far you've read
@@ -97,7 +98,7 @@ Search is fast even across years of notes. Each note keeps a search index (its w
   - where pasted text was copied from
   - what you looked up in history and what you took back from it
 
-Nothing outside Obsidian is recorded, only notes AutoSave tracks are ever named, and images, PDFs and videos are never copied. Typing adds about 1–2 KB per minute and activity a few KB a day; both can be turned off in settings.
+Nothing outside Obsidian is recorded, only notes AutoSave tracks are ever named, and images, PDFs and videos are never copied. Password fields are never recorded, and characters typed in Settings (where API keys go) are hidden. Typing adds about 1–2 KB per minute, every keystroke about 0.3 MB per hour of typing, and activity a few KB a day; each can be turned off in settings.
 
 It all lives in a hidden folder in your vault, **`.version-history`**, as plain JSON lines, so OneDrive backs it up and other tools can read it. **[DATA.md](DATA.md)** describes every field, for you or for a model reading it later.
 

@@ -49,8 +49,9 @@ export class ActivityLog {
 		return this.opts.now ? this.opts.now() : Date.now();
 	}
 
-	log(e: string, data: Record<string, unknown> = {}): void {
-		this.buf.push({ t: this.now(), e, ...data });
+	/** `time`: when it happened, if not now (a burst of keys is stamped with when it began) */
+	log(e: string, data: Record<string, unknown> = {}, time?: number): void {
+		this.buf.push({ t: time ?? this.now(), e, ...data });
 		if (this.buf.length > this.max) {
 			const n = this.buf.length - this.max;
 			this.buf.splice(0, n);

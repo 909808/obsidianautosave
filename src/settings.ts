@@ -34,6 +34,8 @@ export interface VHSettings {
 	recordTyping: boolean;
 	/** keep a daily log of how you work in your notes (see core/activity.ts) */
 	recordActivity: boolean;
+	/** every keystroke anywhere in Obsidian, into the activity log (see keylog.ts) */
+	recordKeys: boolean;
 }
 
 export const DEFAULT_SETTINGS: VHSettings = {
@@ -55,6 +57,7 @@ export const DEFAULT_SETTINGS: VHSettings = {
 	collapseUnchanged: false,
 	recordTyping: true,
 	recordActivity: true,
+	recordKeys: true,
 };
 
 export function parseExtensions(s: string): string[] {

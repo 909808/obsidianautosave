@@ -116,6 +116,17 @@ export class VHSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
+			.setName("Every keystroke")
+			.setDesc("Every key you press anywhere in Obsidian (notes, search, the command palette, renames, Canvas…), with timing, how long each key was held, and where you were. Password fields are never recorded, characters typed in Settings are hidden, and skipped folders stay skipped. About 0.3 MB per hour of typing.")
+			.addToggle((t) =>
+				t.setValue(s.recordKeys).onChange(async (v) => {
+					s.recordKeys = v;
+					if (!v) p.activity?.keys.flush();
+					await save();
+				})
+			);
+
+		new Setting(containerEl)
 			.setName("Deleted notes")
 			.setDesc("Deleted notes keep their history and can be brought back.")
 			.addButton((b) => b.setButtonText("Browse").onClick(() => new DeletedNotesModal(p).open()));

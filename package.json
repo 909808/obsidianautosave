@@ -1,6 +1,6 @@
 {
   "name": "autosave-version-history",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "description": "Word-style AutoSave and version history for Obsidian: every change is saved, browse a timeline, see what was added and deleted, and restore anything.",
   "main": "main.js",
   "private": true,

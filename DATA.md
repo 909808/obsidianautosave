@@ -61,6 +61,41 @@ How you work, day by day. Each line is `{"t": time, "e": event, ...}`.
 | `putback` | `p`, `v`, `len`, `h` | you put a cut passage back into the note |
 | `restore` / `revert` | `p`, `v` | you restored a version / undid one change |
 | `dropped` | `n` | events that couldn't be written in time and were lost |
+| `keys` | `ctx`, `p`, `k` | a burst of keystrokes in one place (see below); `t` is when the burst began |
+
+### Every keystroke: the `keys` event
+
+Every key pressed anywhere in Obsidian, in the main window and pop-out windows, when **Every keystroke** is on. A burst ends after 1.5 s without a key, when you move somewhere else, or at 300 keys.
+
+`ctx` is where the keys went:
+
+| `ctx` | where |
+|---|---|
+| `note` | a note's text (`p` = the note) |
+| `title` | a note's title at the top of the page (`p` = the note) |
+| `search` | the search panel |
+| `prompt` | the command palette, quick switcher and other pick-from-a-list prompts |
+| `history` | this plugin's history view or Search history |
+| `settings` | Settings: every character is shown as `•` (named keys like `Enter` still show) |
+| `modal` | any other dialog |
+| `files` / `rename` | the file list / renaming a file in it |
+| `canvas` | a Canvas (`p` = the file) |
+| other view types | as Obsidian names them (`graph`, `outline`…), with `p` if the view has a file |
+| `other` | anywhere else |
+
+Password fields are never recorded, and nothing is recorded in a note in a skipped folder or of a type AutoSave doesn't track.
+
+`k` is a list of keys, each `[dt, key, held, mods]` or `[dt, key, held, mods, 1]`:
+
+| | meaning |
+|---|---|
+| `dt` | ms since the previous key in the burst (`0` for the first) |
+| `key` | the key as the browser names it: `"a"`, `"A"`, `" "`, `"Enter"`, `"Backspace"`, `"ArrowLeft"`, `"Process"` (while an input method is composing)… |
+| `held` | ms between pressing and releasing it; `-1` if the release wasn't seen |
+| `mods` | modifiers held, added together: `1` Shift, `2` Ctrl, `4` Alt/Option, `8` Cmd/Win |
+| `1` (fifth) | the key was held down and auto-repeated |
+
+The times of each key are `t` plus the running sum of `dt`.
 
 ## 3. Search indexes: `.version-history/.index/<device>/<note path>.json`
 

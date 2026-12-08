@@ -52,7 +52,7 @@ class Note extends MarkdownView {
 	}
 }
 
-function setup(opts: { tracked?: (p: string) => boolean; record?: boolean } = {}) {
+function setup(opts: { tracked?: (p: string) => boolean; record?: boolean; keys?: boolean } = {}) {
 	const fs = new MemFs();
 	const texts = new Map<string, string>();
 	const files = new Map<string, TFile>();
@@ -72,7 +72,7 @@ function setup(opts: { tracked?: (p: string) => boolean; record?: boolean } = {}
 	const intervals: (() => void)[] = [];
 	const plugin: any = {
 		app: { vault, workspace },
-		settings: { enabled: true, recordActivity: opts.record ?? true },
+		settings: { enabled: true, recordActivity: opts.record ?? true, recordKeys: opts.keys ?? false },
 		store: { root: ".version-history" },
 		deviceId: "dev1",
 		deviceName: "Laptop",
@@ -261,5 +261,37 @@ describe("the activity tracker, in a pretend Obsidian", () => {
 		const files = [...(o.fs as unknown as { files: Map<string, unknown> }).files.keys()];
 		expect(files).toHaveLength(1);
 		expect(files[0]).toMatch(/^\.version-history\/\.activity\/dev1\/\d{4}-\d\d-\d\d\.jsonl$/);
+	});
+	it("records every keystroke, with where it went, and leaves out skipped folders", () => {
+		const o = setup({ keys: true });
+		o.add("Daily.md");
+		o.add("private/Journal.md");
+		const daily = o.open("Daily.md");
+		const inNote = { closest: (s: string) => (s === ".workspace-leaf-content" ? { getAttribute: () => "markdown" } : null) };
+		const key = (key: string, code = `Key${key.toUpperCase()}`) => {
+			o.fire("keydown", { key, code, target: inNote, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, repeat: false });
+			vi.advanceTimersByTime(80);
+			o.fire("keyup", { key, code });
+			vi.advanceTimersByTime(40);
+		};
+		key("h");
+		key("i");
+		// the same keys in a note in a skipped folder
+		o.open("private/Journal.md");
+		(daily as any).containerEl = { contains: () => false, offsetParent: {} }; // the key lands in the journal's tab
+		key("x");
+		vi.advanceTimersByTime(2000);
+		o.tick();
+		const keys = o.events().filter((e) => e.e === "keys");
+		expect(keys).toEqual([{ e: "keys", ctx: "note", p: "Daily.md", k: [[0, "h", 80, 0], [120, "i", 80, 0]] }]);
+	});
+
+	it("records no keystrokes when they're switched off", () => {
+		const o = setup({ keys: false });
+		o.add("Daily.md");
+		o.open("Daily.md");
+		o.fire("keydown", { key: "a", code: "KeyA", target: { closest: () => null }, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, repeat: false });
+		o.tracker.keys.flush();
+		expect(o.events().filter((e) => e.e === "keys")).toEqual([]);
 	});
 });
